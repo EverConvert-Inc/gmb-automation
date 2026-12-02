@@ -71,29 +71,79 @@ function sameMatch(a: MatchRule, b: MatchRule): boolean {
   );
 }
 
+type Choice = { value: string; label: string };
+
+// One setting: "Don't check" or the value it must be. A handful of choices
+// are one-click buttons; a long list (bidding strategy) is a dropdown.
 function SettingRow({
   label,
   value,
   onChange,
-  children,
+  choices,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
-  children: React.ReactNode;
+  choices: Choice[];
 }) {
   const on = value !== NOT_CHECKED;
+  const all: Choice[] = [{ value: NOT_CHECKED, label: "Don't check" }, ...choices];
   return (
     <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
       <span className={cn("text-sm", on ? "font-medium text-foreground" : "text-muted-foreground")}>{label}</span>
-      <div className="w-full sm:w-64">
-        <AdminSelect value={value} onChange={(e) => onChange(e.target.value)} className={cn("h-9", !on && "text-muted-foreground")}>
-          <option value={NOT_CHECKED}>Don&apos;t check</option>
-          {children}
-        </AdminSelect>
-      </div>
+      {all.length <= 4 ? (
+        <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+          {all.map((c) => {
+            const picked = c.value === value;
+            return (
+              <button
+                key={c.value || "none"}
+                type="button"
+                role="radio"
+                aria-checked={picked}
+                onClick={() => onChange(c.value)}
+                className={cn(
+                  "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                  picked
+                    ? c.value === NOT_CHECKED
+                      ? "bg-background text-muted-foreground shadow-sm"
+                      : "bg-background text-foreground shadow-sm ring-1 ring-brand/40"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="w-full sm:w-64">
+          <AdminSelect
+            aria-label={label}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            className={cn(!on && "text-muted-foreground")}
+          >
+            {all.map((c) => (
+              <option key={c.value || "none"} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </AdminSelect>
+        </div>
+      )}
     </div>
   );
+}
+
+function fieldChoices(f: EnforceableField): Choice[] {
+  if (f.type === "bool") {
+    return [
+      { value: "true", label: f.boolLabels?.[0] ?? "Yes" },
+      { value: "false", label: f.boolLabels?.[1] ?? "No" },
+    ];
+  }
+  return f.options ?? [];
 }
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
@@ -254,20 +304,8 @@ function Editor({
               label={f.label}
               value={campaign[f.key]}
               onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
-            >
-              {f.type === "bool" ? (
-                <>
-                  <option value="true">{f.boolLabels?.[0] ?? "Yes"}</option>
-                  <option value="false">{f.boolLabels?.[1] ?? "No"}</option>
-                </>
-              ) : (
-                f.options?.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))
-              )}
-            </SettingRow>
+              choices={fieldChoices(f)}
+            />
           ))}
         </Section>
 
@@ -279,10 +317,8 @@ function Editor({
                 label={f.label}
                 value={campaign[f.key]}
                 onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
-              >
-                <option value="true">{f.boolLabels?.[0] ?? "On"}</option>
-                <option value="false">{f.boolLabels?.[1] ?? "Off"}</option>
-              </SettingRow>
+                choices={fieldChoices(f)}
+              />
             ))}
           </Section>
         )}
@@ -295,17 +331,8 @@ function Editor({
                 label={f.label}
                 value={adGroup[f.key]}
                 onChange={(v) => setAdGroup((p) => ({ ...p, [f.key]: v }))}
-              >
-                {f.type === "check" ? (
-                  <option value="true">Check</option>
-                ) : (
-                  f.options?.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))
-                )}
-              </SettingRow>
+                choices={f.type === "check" ? [{ value: "true", label: "Check" }] : (f.options ?? [])}
+              />
             ))}
           </Section>
         )}

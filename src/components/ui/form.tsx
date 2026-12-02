@@ -31,20 +31,9 @@ export const Textarea = React.forwardRef<
 ));
 Textarea.displayName = "Textarea";
 
-export const Select = React.forwardRef<
-  HTMLSelectElement,
-  React.SelectHTMLAttributes<HTMLSelectElement>
->(({ className, ...props }, ref) => (
-  <select
-    ref={ref}
-    className={cn(
-      "flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-      className,
-    )}
-    {...props}
-  />
-));
-Select.displayName = "Select";
+// Every dropdown in the app is the styled listbox in select-menu.tsx — a
+// drop-in for <select> whose open menu is ours, not the OS popup.
+export { SelectMenu as Select } from "./select-menu";
 
 export function Label({
   className,

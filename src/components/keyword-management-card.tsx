@@ -6,7 +6,7 @@ import { KeyRound, Loader2, MapPin, Pencil, RefreshCw, Trash2 } from "lucide-rea
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label } from "@/components/ui/form";
+import { Input, Label, Select } from "@/components/ui/form";
 
 export type TrackedKeywordRow = {
   id: string;
@@ -565,18 +565,19 @@ Cumming Workers' Compensation Lawyer, https://example.com/cumming/workers-comp/,
               placeholder="Search keyword, URL, or city…"
               className="h-8 max-w-xs"
             />
-            <select
+            <Select
+              aria-label="Sort keywords"
               value={sortKey}
               onChange={(e) =>
                 setSortKey(e.target.value as typeof sortKey)
               }
-              className="h-8 rounded-md border bg-background px-2 text-sm"
+              className="h-8 w-auto"
             >
               <option value="newest">Newest first</option>
               <option value="keyword-asc">Keyword A → Z</option>
               <option value="keyword-desc">Keyword Z → A</option>
               <option value="city">Group by city</option>
-            </select>
+            </Select>
             <span className="text-muted-foreground">
               {sortedRows.length} of {rows.length}
               {searchQuery && sortedRows.length !== rows.length

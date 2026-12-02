@@ -68,7 +68,7 @@ export const CAMPAIGN_FIELDS: EnforceableField[] = [
     group: "settings",
     type: "enum",
     options: [
-      { value: "OPTIMIZE", label: "Optimize (best performing ads)" },
+      { value: "OPTIMIZE", label: "Optimize" },
       { value: "ROTATE_INDEFINITELY", label: "Rotate indefinitely" },
     ],
     actual: (c) => c.adServing,
@@ -148,8 +148,8 @@ export const AD_GROUP_FIELDS: AdGroupField[] = [
     label: "Minimum ad strength (responsive search ads)",
     type: "enum",
     options: [
-      { value: "AVERAGE", label: "Average or better" },
-      { value: "GOOD", label: "Good or better" },
+      { value: "AVERAGE", label: "Average+" },
+      { value: "GOOD", label: "Good+" },
       { value: "EXCELLENT", label: "Excellent" },
     ],
     // Pending / unrated ads (no rank) are skipped, not counted against it.

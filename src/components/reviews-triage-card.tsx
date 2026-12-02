@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
+import { Select } from "@/components/ui/form";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatTile } from "@/components/ui/stat-tile";
 import { SyncReviewsButton } from "@/components/sync-reviews-button";
@@ -236,8 +237,9 @@ export function ReviewsTriageCard({
           />
           <div className="ml-auto inline-flex items-center gap-2">
             <span className="text-muted-foreground">Sort:</span>
-            <select
-              className="rounded-md border bg-background px-2 py-1 text-xs"
+            <Select
+              aria-label="Sort reviews"
+              className="h-8 w-auto text-xs"
               value={sortKey}
               onChange={(e) => {
                 setSortKey(e.target.value as SortKey);
@@ -249,7 +251,7 @@ export function ReviewsTriageCard({
               <option value="oldest">Oldest</option>
               <option value="lowest">Lowest rating</option>
               <option value="highest">Highest rating</option>
-            </select>
+            </Select>
           </div>
         </div>
 

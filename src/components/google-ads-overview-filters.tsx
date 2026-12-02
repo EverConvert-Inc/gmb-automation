@@ -1,19 +1,13 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Select } from "@/components/ui/form";
 import { COMPARE_MODES } from "@/lib/ads-dashboard-compare";
 
 // Account + campaign-status selects for the Google Ads Overview. Each writes
 // its value to the page URL so the server component refetches; a value of
 // "all" is dropped from the query string to keep it clean.
 //
-// Dropdowns use the project's canonical styled-select technique (see
-// AdminSelect): a native <select> with the browser arrow removed
-// (appearance-none) and a ChevronDown absolutely positioned and vertically
-// centred, with right padding so the value never runs under it. Don't swap in
-// a raw <select> — its native arrow looks out of place next to every other
-// dropdown in the app.
 function Dropdown({
   label,
   value,
@@ -26,22 +20,12 @@ function Dropdown({
   children: React.ReactNode;
 }) {
   return (
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-      {label}
-      <span className="relative inline-flex">
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="appearance-none rounded-md border bg-background py-1 pl-2.5 pr-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          {children}
-        </select>
-        <ChevronDown
-          aria-hidden
-          className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-        />
-      </span>
-    </label>
+    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span>{label}</span>
+      <Select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="h-8 w-auto text-xs text-foreground">
+        {children}
+      </Select>
+    </div>
   );
 }
 

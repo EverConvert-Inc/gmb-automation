@@ -4,6 +4,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { formatEasternDateTime } from "./admin-dates";
 import type { AdminLeadRow } from "./queries-admin";
 
@@ -100,13 +102,17 @@ describe("the lead drawer", () => {
   });
 
   it("keeps the status and opportunity choices", () => {
+    // The dropdowns are SelectMenu: only the chosen option is in the server
+    // markup (the list renders when opened), so the fixed choices are read
+    // from the source and the tag-derived labels from the triggers.
+    const src = readFileSync(join(process.cwd(), "src/components/leads/admin-lead-drawer.tsx"), "utf8");
+    expect(src).toContain('<option value="pending">Pending</option>');
+    expect(src).toContain('<option value="signed">Signed</option>');
+    expect(src).toContain('<option value="yes">Yes</option>');
+    expect(src).toContain('<option value="no">No</option>');
     // The tags alone (no tag matched, an opportunity) read as the portal reads them.
-    expect(html).toContain("From tags (Opportunity, not shown)");
-    expect(html).toContain(">Pending</option>");
-    expect(html).toContain(">Signed</option>");
-    expect(html).toContain("From tags (no)");
-    expect(html).toContain(">Yes</option>");
-    expect(html).toContain(">No</option>");
+    expect(render({ ...base, statusOverride: null })).toContain(">From tags (Opportunity, not shown)<");
+    expect(html).toContain(">From tags (no)<");
   });
 
   it("shows each current value and where it comes from", () => {
@@ -172,7 +178,10 @@ describe("one drawer at a time", () => {
 describe("the drawer's input focus ring", () => {
   // Same green as the firm page's buttons (--fu-focus), not the app's lime ring.
   const html = render();
-  const controls = [...html.matchAll(/<(select|textarea|input)\b[^>]*>/g)].map((m) => m[0]);
+  // Dropdowns render as SelectMenu's trigger button (aria-haspopup="listbox").
+  const controls = [...html.matchAll(/<(textarea|input|button)\b[^>]*>/g)]
+    .map((m) => m[0])
+    .filter((c) => !c.startsWith("<button") || c.includes('aria-haspopup="listbox"'));
 
   it("is on every field: status, opportunity, name, phone, note", () => {
     expect(controls).toHaveLength(5);

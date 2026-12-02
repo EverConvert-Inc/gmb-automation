@@ -50,7 +50,9 @@ describe("no stray greens in the lead drawer", () => {
 
   it("inputs keep the shared admin focus ring", () => {
     expect(drawer).not.toMatch(/focus-visible:ring-(?!\[var\(--fu-)/);
-    expect(read("src/components/ui/form.tsx").match(/focus-visible:ring-ring/g)).toHaveLength(3);
+    // Input and Textarea in form.tsx; the dropdown (Select) lives in select-menu.tsx.
+    expect(read("src/components/ui/form.tsx").match(/focus-visible:ring-ring/g)).toHaveLength(2);
+    expect(read("src/components/ui/select-menu.tsx")).toContain("focus-visible:ring-ring");
   });
 });
 

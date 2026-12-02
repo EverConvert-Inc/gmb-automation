@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/form";
 
 export type RedditAccountRow = {
   id: string;
@@ -146,9 +147,9 @@ export function RedditAccountsTable({
                 )}
               </div>
               <div className="flex flex-shrink-0 items-center gap-3">
-                <select
+                <Select
                   aria-label={`Client for ${a.name}`}
-                  className="h-8 w-full rounded-md border bg-background px-2 text-xs sm:w-56"
+                  className="h-8 w-full text-xs sm:w-56"
                   value={a.redditClientId ?? ""}
                   disabled={busy}
                   onChange={(e) => patch(a.id, { redditClientId: e.target.value || null })}
@@ -159,7 +160,7 @@ export function RedditAccountsTable({
                       {c.name}
                     </option>
                   ))}
-                </select>
+                </Select>
                 <label className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
                   <input
                     type="checkbox"
