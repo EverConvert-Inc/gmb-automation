@@ -43,19 +43,12 @@ function NetworkPills({ c }: { c: CampaignSettings }) {
   ]
     .filter(Boolean)
     .join("\n");
+  // Plain words instead of struck-through tags: what the campaign reaches
+  // beyond Google Search.
+  const extra = items.filter(([, on]) => on).map(([label]) => label);
   return (
-    <span className="inline-flex flex-wrap gap-1" title={title}>
-      {items.map(([label, on]) => (
-        <span
-          key={label}
-          className={cn(
-            "rounded px-1 py-0.5 text-[9px] font-medium uppercase tracking-wide",
-            on ? "bg-foreground/10 text-foreground" : "text-muted-foreground/40 line-through",
-          )}
-        >
-          {label}
-        </span>
-      ))}
+    <span className="whitespace-nowrap" title={title}>
+      {extra.length === 0 ? "Search only" : `+ ${extra.join(", ")}`}
     </span>
   );
 }
@@ -92,6 +85,35 @@ const VERDICT_FILTERS: Array<{ value: "all" | Verdict; label: string }> = [
   { value: "passed", label: "Pass" },
   { value: "unmatched", label: "Unmatched" },
 ];
+
+// Ordering inside each account. Default: running campaigns first (a paused
+// campaign's settings matter less), problems first within them, then name.
+const SORTS = [
+  { value: "status", label: "Enabled first" },
+  { value: "issues", label: "Problems first" },
+  { value: "budget", label: "Budget, high to low" },
+  { value: "name", label: "Name A–Z" },
+] as const;
+type SortKey = (typeof SORTS)[number]["value"];
+
+const STATUS_RANK: Record<string, number> = { ENABLED: 0, PAUSED: 1 };
+const VERDICT_RANK: Record<string, number> = { error: 0, review: 1, passed: 2, unmatched: 3 };
+
+function sortCampaigns(
+  list: CampaignSettings[],
+  verdicts: Map<string, CampaignVerdict> | null,
+  sort: SortKey,
+): CampaignSettings[] {
+  const status = (c: CampaignSettings) => STATUS_RANK[c.status] ?? 2;
+  const verdict = (c: CampaignSettings) => VERDICT_RANK[verdicts?.get(c.campaignId)?.verdict ?? "unmatched"] ?? 3;
+  const byName = (a: CampaignSettings, b: CampaignSettings) => a.name.localeCompare(b.name);
+  return [...list].sort((a, b) => {
+    if (sort === "name") return byName(a, b);
+    if (sort === "budget") return (b.dailyBudget ?? -1) - (a.dailyBudget ?? -1) || byName(a, b);
+    if (sort === "issues") return verdict(a) - verdict(b) || status(a) - status(b) || byName(a, b);
+    return status(a) - status(b) || verdict(a) - verdict(b) || byName(a, b);
+  });
+}
 
 const STATUS_FILTERS = [
   { value: "all", label: "Any status" },
@@ -157,6 +179,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
   const [query, setQuery] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<"all" | Verdict>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sort, setSort] = useState<SortKey>("status");
   const [loadingAll, setLoadingAll] = useState(false);
   // Accounts already requested, so a toggle during "Load all" can't double-fetch.
   const requested = useRef<Set<string>>(new Set());
@@ -280,6 +303,15 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
             ))}
           </AdminSelect>
         </div>
+        <div className="w-full sm:w-44">
+          <AdminSelect value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort campaigns">
+            {SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </AdminSelect>
+        </div>
         <span className="text-xs text-muted-foreground">
           {loadedCount} of {accounts.length} accounts loaded
           {filtering && loadedCount < accounts.length && " · filters apply to loaded accounts"}
@@ -317,7 +349,13 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
             const d = data[a.id];
             const verdictMap = d?.state === "done" ? new Map(d.verdicts.map((v) => [v.campaignId, v])) : null;
             const shown =
-              d?.state === "done" ? d.campaigns.filter((c) => campaignVisible(c, verdictMap?.get(c.campaignId))) : [];
+              d?.state === "done"
+                ? sortCampaigns(
+                    d.campaigns.filter((c) => campaignVisible(c, verdictMap?.get(c.campaignId))),
+                    verdictMap,
+                    sort,
+                  )
+                : [];
             // While filtering, a loaded account with nothing matching drops out
             // so the table reads as "where are the problems".
             if (filtering && d?.state === "done" && shown.length === 0) return null;
@@ -372,7 +410,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           className={cn("hover:bg-muted/30", hasDetails && "cursor-pointer")}
                           onClick={hasDetails ? () => toggleDetails(c.campaignId) : undefined}
                         >
-                          <td className={cn(TD, "pl-10")}>
+                          <td className={cn(TD, "min-w-[15rem] pl-10")}>
                             <span className="inline-flex items-center gap-1.5">
                               {hasDetails && (
                                 <ChevronRight className={cn("h-3 w-3 text-muted-foreground transition-transform", showDetails && "rotate-90")} />
@@ -383,13 +421,14 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           <td className={TD}>{v ? <VerdictBadge verdict={v.verdict} /> : "—"}</td>
                           <td className={TD}><StatusBadge status={c.status} /></td>
                           <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.type)}</td>
-                          <td className={cn(TD, "text-muted-foreground")}>{c.biddingStrategy ? bidLabel(c.biddingStrategy) : `${enumLabel(c.biddingRaw)} (portfolio)`}</td>
+                          <td className={cn(TD, "text-muted-foreground")}><span className="whitespace-nowrap">{bidLabel(c.biddingStrategy || c.biddingRaw)}</span>
+                            {!c.biddingStrategy && <div className="text-[10px]">portfolio strategy</div>}</td>
                           <td className={cn(TD, "whitespace-nowrap tabular-nums")}>
                             {c.dailyBudget === null ? "—" : `${money0(c.dailyBudget)}/day`}
                             {c.budgetShared && <span className="ml-1 text-[10px] text-muted-foreground">shared</span>}
                           </td>
                           <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{locationLabel(c.locationTargeting)}</td>
-                          <td className={TD}>{c.type === "SEARCH" ? <NetworkPills c={c} /> : <span className="text-muted-foreground">—</span>}</td>
+                          <td className={cn(TD, "text-muted-foreground")}>{c.type === "SEARCH" ? <NetworkPills c={c} /> : "—"}</td>
                           <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{aiMaxLabel(c)}</td>
                           <td className={cn(TD, "text-muted-foreground")}>{c.type === "SEARCH" || c.type === "DISPLAY" ? enumLabel(c.adServing) : "—"}</td>
                           <td
