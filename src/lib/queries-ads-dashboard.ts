@@ -15,7 +15,7 @@ import { eachIsoDate, type WindowCoverage } from "./ads-dashboard-compare";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { computePacing, daysInMonthOf, type Pacing } from "./queries-google-ads-pacing";
 import { yesterdayIsoEastern } from "./date-utils";
-import type { AdGroupHealth } from "./ads-standards";
+import { effectiveBidding, type AdGroupHealth } from "./ads-standards";
 
 // Read side of the Ads Dashboard (/ads). Search terms, keywords and Search
 // campaign totals come from the three ppc_*_daily tables written by
@@ -1004,53 +1004,146 @@ export type CampaignSettings = {
   name: string;
   status: string;
   type: string;
+  // The strategy as the Google Ads UI names it (see effectiveBidding):
+  // Maximize conversions with a target CPA reads as TARGET_CPA. "" when it
+  // can't be told (a portfolio Maximize strategy — its target lives on the
+  // portfolio, not the campaign).
   biddingStrategy: string;
-  adServing: string; // ad_serving_optimization_status (campaign-level rotation)
+  biddingRaw: string; // bidding_strategy_type exactly as the API reports it
+  adServing: string; // ad_serving_optimization_status (campaign-level ad rotation)
   dailyBudget: number | null; // null when the budget isn't a daily one
-  budgetDelivery: string;
   budgetShared: boolean;
-  trackingTemplate: string; // "" when not set
-  networks: { googleSearch: boolean; searchPartners: boolean; display: boolean; youtube: boolean };
+  // Tracking resolves to the most specific level that sets it, so an empty
+  // campaign field inherits the account's. These are the effective values at
+  // campaign level ("" = set at neither level); ad group / ad / keyword
+  // overrides below that aren't read here.
+  trackingTemplate: string;
+  trackingSource: "campaign" | "account" | null;
+  finalUrlSuffix: string;
+  finalUrlSuffixSource: "campaign" | "account" | null;
+  locationTargeting: string; // positive_geo_target_type: PRESENCE / PRESENCE_OR_INTEREST
+  networks: { searchPartners: boolean; display: boolean };
+  // AI Max for Search and its two campaign-level features. null = couldn't
+  // be read (the extra query failed), so those checks go to "needs review".
+  aiMax: boolean | null;
+  textCustomization: boolean | null;
+  finalUrlExpansion: boolean | null;
 };
 
-export async function getAccountCampaignSettings(clientId: string): Promise<CampaignSettings[]> {
-  const customer = await liveCustomer(clientId);
-  const rows = (await customer.query(`
-    SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
-           campaign.bidding_strategy_type, campaign.ad_serving_optimization_status,
-           campaign.tracking_url_template,
-           campaign.network_settings.target_google_search, campaign.network_settings.target_search_network,
-           campaign.network_settings.target_content_network, campaign.network_settings.target_youtube,
-           campaign_budget.amount_micros, campaign_budget.period, campaign_budget.delivery_method,
-           campaign_budget.explicitly_shared
-    FROM campaign
-    WHERE campaign.status != 'REMOVED'
-    ORDER BY campaign.name`)) as GaqlRow[];
+export type AccountCampaignSettings = {
+  campaigns: CampaignSettings[];
+  aiMaxError: string | null; // why the AI Max fields couldn't be read, if they couldn't
+};
 
-  return rows.map((r): CampaignSettings => {
+function effectiveTracking(own: unknown, account: string): { value: string; source: "campaign" | "account" | null } {
+  const mine = String(own ?? "");
+  if (mine) return { value: mine, source: "campaign" };
+  if (account) return { value: account, source: "account" };
+  return { value: "", source: null };
+}
+
+export async function getAccountCampaignSettings(clientId: string): Promise<AccountCampaignSettings> {
+  const customer = await liveCustomer(clientId);
+
+  // The AI Max fields are recent (AI Max went GA in the API in late 2025), so
+  // they're pulled separately: if Google rejects them the rest of the audit
+  // still runs and only those checks go to "needs review".
+  const aiMaxQuery = (customer.query(`
+    SELECT campaign.id, campaign.ai_max_setting.enable_ai_max, campaign.asset_automation_settings
+    FROM campaign
+    WHERE campaign.status != 'REMOVED' AND campaign.advertising_channel_type = 'SEARCH'`) as Promise<GaqlRow[]>).then(
+    (rows) => ({ rows, error: null as string | null }),
+    (err: unknown) => ({ rows: [] as GaqlRow[], error: err instanceof Error ? err.message : String(err) }),
+  );
+
+  const [rows, accountRows, aiMax] = await Promise.all([
+    customer.query(`
+      SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
+             campaign.bidding_strategy_type, campaign.bidding_strategy,
+             campaign.maximize_conversions.target_cpa_micros, campaign.maximize_conversion_value.target_roas,
+             campaign.ad_serving_optimization_status,
+             campaign.tracking_url_template, campaign.final_url_suffix,
+             campaign.geo_target_type_setting.positive_geo_target_type,
+             campaign.network_settings.target_search_network, campaign.network_settings.target_content_network,
+             campaign_budget.amount_micros, campaign_budget.period, campaign_budget.explicitly_shared
+      FROM campaign
+      WHERE campaign.status != 'REMOVED'
+      ORDER BY campaign.name`) as Promise<GaqlRow[]>,
+    customer.query(`SELECT customer.tracking_url_template, customer.final_url_suffix FROM customer`) as Promise<GaqlRow[]>,
+    aiMaxQuery,
+  ]);
+
+  const acct = accountRows[0]?.customer ?? {};
+  const accountTemplate = String(acct.tracking_url_template ?? "");
+  const accountSuffix = String(acct.final_url_suffix ?? "");
+
+  const aiMaxById = new Map<string, { aiMax: boolean; text: boolean; urlExpansion: boolean }>();
+  for (const r of aiMax.rows) {
+    const c = r.campaign ?? {};
+    const setting = (c.ai_max_setting ?? {}) as Record<string, unknown>;
+    const automations = (Array.isArray(c.asset_automation_settings) ? c.asset_automation_settings : []) as Array<
+      Record<string, unknown>
+    >;
+    // An automation with no entry is opted out (the API's documented default).
+    const optedIn = (type: string) =>
+      automations.some(
+        (a) =>
+          enumName("AssetAutomationType", a.asset_automation_type) === type &&
+          enumName("AssetAutomationStatus", a.asset_automation_status) === "OPTED_IN",
+      );
+    aiMaxById.set(String(c.id ?? ""), {
+      aiMax: Boolean(setting.enable_ai_max ?? false),
+      text: optedIn("TEXT_ASSET_AUTOMATION"),
+      urlExpansion: optedIn("FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION"),
+    });
+  }
+
+  const campaigns = rows.map((r): CampaignSettings => {
     const c = r.campaign ?? {};
     const ns = (c.network_settings ?? {}) as Record<string, unknown>;
+    const geo = (c.geo_target_type_setting ?? {}) as Record<string, unknown>;
+    const mc = (c.maximize_conversions ?? {}) as Record<string, unknown>;
+    const mcv = (c.maximize_conversion_value ?? {}) as Record<string, unknown>;
     const b = (r.campaign_budget ?? {}) as Record<string, unknown>;
     const period = enumName("BudgetPeriod", b.period);
+    const id = String(c.id ?? "");
+    const type = enumName("AdvertisingChannelType", c.advertising_channel_type);
+    const biddingRaw = enumName("BiddingStrategyType", c.bidding_strategy_type);
+    const tracking = effectiveTracking(c.tracking_url_template, accountTemplate);
+    const suffix = effectiveTracking(c.final_url_suffix, accountSuffix);
+    const ai = type === "SEARCH" ? (aiMaxById.get(id) ?? null) : null;
     return {
-      campaignId: String(c.id ?? ""),
+      campaignId: id,
       name: String(c.name ?? ""),
       status: enumName("CampaignStatus", c.status),
-      type: enumName("AdvertisingChannelType", c.advertising_channel_type),
-      biddingStrategy: enumName("BiddingStrategyType", c.bidding_strategy_type),
+      type,
+      biddingStrategy: effectiveBidding({
+        type: biddingRaw,
+        portfolio: String(c.bidding_strategy ?? "") !== "",
+        targetCpaMicros: Number(mc.target_cpa_micros ?? 0),
+        targetRoas: Number(mcv.target_roas ?? 0),
+      }),
+      biddingRaw,
       adServing: enumName("AdServingOptimizationStatus", c.ad_serving_optimization_status),
       dailyBudget: period === "DAILY" ? Number(b.amount_micros ?? 0) / 1_000_000 : null,
-      budgetDelivery: enumName("BudgetDeliveryMethod", b.delivery_method),
       budgetShared: Boolean(b.explicitly_shared ?? false),
-      trackingTemplate: String(c.tracking_url_template ?? ""),
+      trackingTemplate: tracking.value,
+      trackingSource: tracking.source,
+      finalUrlSuffix: suffix.value,
+      finalUrlSuffixSource: suffix.source,
+      locationTargeting: enumName("PositiveGeoTargetType", geo.positive_geo_target_type),
       networks: {
-        googleSearch: Boolean(ns.target_google_search ?? false),
         searchPartners: Boolean(ns.target_search_network ?? false),
         display: Boolean(ns.target_content_network ?? false),
-        youtube: Boolean(ns.target_youtube ?? false),
       },
+      // A Search campaign missing from a successful AI Max pull reads as off.
+      aiMax: ai ? ai.aiMax : aiMax.error || type !== "SEARCH" ? null : false,
+      textCustomization: ai ? ai.text : aiMax.error || type !== "SEARCH" ? null : false,
+      finalUrlExpansion: ai ? ai.urlExpansion : aiMax.error || type !== "SEARCH" ? null : false,
     };
   });
+
+  return { campaigns, aiMaxError: aiMax.error };
 }
 
 // Every enabled ad group in the account's non-removed Search campaigns, with

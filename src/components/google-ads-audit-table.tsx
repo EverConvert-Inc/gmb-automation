@@ -8,24 +8,23 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { cn } from "@/lib/utils";
 import type { CampaignSettings } from "@/lib/queries-ads-dashboard";
-import type { CampaignVerdict, ComplianceSummary, FieldUnverified, Verdict } from "@/lib/ads-standards";
+import { CAMPAIGN_FIELDS, type CampaignVerdict, type ComplianceSummary, type FieldUnverified, type Verdict } from "@/lib/ads-standards";
 import { enumLabel, money0 } from "@/lib/google-ads-format";
 
 const TH = "px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
 const TD = "px-3 py-2";
-const COLS = 10;
+const COLS = 11;
 
-function fmtValue(v: string | boolean): string {
-  if (typeof v === "boolean") return v ? "Yes" : "No";
-  return enumLabel(v);
+function fmtValue(v: string | boolean, key?: string): string {
+  const f = key ? CAMPAIGN_FIELDS.find((x) => x.key === key) : undefined;
+  if (typeof v === "boolean") return v ? (f?.boolLabels?.[0] ?? "Yes") : (f?.boolLabels?.[1] ?? "No");
+  return f?.options?.find((o) => o.value === v)?.label ?? enumLabel(v);
 }
 
 function NetworkPills({ n }: { n: CampaignSettings["networks"] }) {
   const items: [string, boolean][] = [
-    ["Search", n.googleSearch],
     ["Partners", n.searchPartners],
     ["Display", n.display],
-    ["YouTube", n.youtube],
   ];
   return (
     <span className="inline-flex flex-wrap gap-1">
@@ -87,10 +86,26 @@ type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 function unverifiedReason(u: FieldUnverified, type: string): string {
   if (u.reason === "not_applicable") return `doesn't apply to ${enumLabel(type)}`;
   if (u.reason === "unavailable") return "ad groups couldn't be loaded";
-  return "Google returned no value";
+  return "couldn't be read from Google Ads";
 }
 
 const MAX_OFFENDERS = 8;
+
+const BID_LABEL = new Map(CAMPAIGN_FIELDS.find((f) => f.key === "biddingStrategy")?.options?.map((o) => [o.value, o.label]));
+const bidLabel = (v: string) => BID_LABEL.get(v)?.replace(" (no target)", "") ?? enumLabel(v);
+
+function locationLabel(v: string): string {
+  if (v === "PRESENCE") return "Presence";
+  if (v === "PRESENCE_OR_INTEREST") return "Presence or interest";
+  return v ? enumLabel(v) : "—";
+}
+
+function aiMaxLabel(c: CampaignSettings): string {
+  if (c.type !== "SEARCH" || c.aiMax === null) return "—";
+  if (!c.aiMax) return "Off";
+  const extras = [c.textCustomization && "text", c.finalUrlExpansion && "URL exp."].filter(Boolean);
+  return extras.length ? `On (${extras.join(", ")})` : "On";
+}
 
 const EMPTY_SUMMARY: ComplianceSummary = { evaluated: 0, passed: 0, errors: 0, review: 0, unmatched: 0, compliancePct: null };
 const LOAD_ALL_CONCURRENCY = 4;
@@ -104,6 +119,7 @@ type Breakdown =
       verdicts: CampaignVerdict[];
       summary: ComplianceSummary;
       adGroupError: string | null;
+      aiMaxError: string | null;
     };
 
 export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string; name: string }> }) {
@@ -128,6 +144,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         verdicts?: CampaignVerdict[];
         summary?: ComplianceSummary;
         adGroupError?: string | null;
+        aiMaxError?: string | null;
         error?: string;
       };
       if (!res.ok) throw new Error(json.error ?? "Failed to load settings");
@@ -139,6 +156,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
           verdicts: json.verdicts ?? [],
           summary: json.summary ?? EMPTY_SUMMARY,
           adGroupError: json.adGroupError ?? null,
+          aiMaxError: json.aiMaxError ?? null,
         },
       }));
     } catch (e) {
@@ -258,9 +276,10 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
             <th className={TH}>Type</th>
             <th className={TH}>Bidding</th>
             <th className={TH}>Budget</th>
-            <th className={TH}>Delivery</th>
+            <th className={TH}>Location</th>
             <th className={TH}>Networks</th>
-            <th className={TH}>Ad serving</th>
+            <th className={TH}>AI Max</th>
+            <th className={TH}>Rotation</th>
             <th className={cn(TH, "pr-4")}>Tracking</th>
           </tr>
         </thead>
@@ -293,6 +312,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                 </tr>
                 {isOpen && d?.state === "done" && d.adGroupError && (
                   <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">Ad-group checks couldn&apos;t run for this account: {d.adGroupError}</td></tr>
+                )}
+                {isOpen && d?.state === "done" && d.aiMaxError && (
+                  <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">AI Max settings couldn&apos;t be read for this account: {d.aiMaxError}</td></tr>
                 )}
                 {isOpen && d?.state === "loading" && (
                   <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-muted-foreground">Loading settings…</td></tr>
@@ -330,15 +352,16 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           <td className={TD}>{v ? <VerdictBadge verdict={v.verdict} /> : "—"}</td>
                           <td className={TD}><StatusBadge status={c.status} /></td>
                           <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.type)}</td>
-                          <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.biddingStrategy)}</td>
+                          <td className={cn(TD, "text-muted-foreground")}>{c.biddingStrategy ? bidLabel(c.biddingStrategy) : `${enumLabel(c.biddingRaw)} (portfolio)`}</td>
                           <td className={cn(TD, "whitespace-nowrap tabular-nums")}>
                             {c.dailyBudget === null ? "—" : `${money0(c.dailyBudget)}/day`}
                             {c.budgetShared && <span className="ml-1 text-[10px] text-muted-foreground">shared</span>}
                           </td>
-                          <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.budgetDelivery)}</td>
-                          <td className={TD}><NetworkPills n={c.networks} /></td>
-                          <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.adServing)}</td>
-                          <td className={cn(TD, "pr-4 text-muted-foreground")}>{c.trackingTemplate ? "Set" : "Not set"}</td>
+                          <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{locationLabel(c.locationTargeting)}</td>
+                          <td className={TD}>{c.type === "SEARCH" ? <NetworkPills n={c.networks} /> : <span className="text-muted-foreground">—</span>}</td>
+                          <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{aiMaxLabel(c)}</td>
+                          <td className={cn(TD, "text-muted-foreground")}>{c.type === "SEARCH" || c.type === "DISPLAY" ? enumLabel(c.adServing) : "—"}</td>
+                          <td className={cn(TD, "whitespace-nowrap pr-4 text-muted-foreground")}>{c.trackingSource ? `Set (${c.trackingSource})` : "Not set"}</td>
                         </tr>
                         {showDetails && v && (
                           <tr className={v.verdict === "error" ? "bg-red-500/[0.03]" : "bg-amber-500/[0.03]"}>
@@ -350,8 +373,8 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                                   {v.failures.map((f, i) => (
                                     <span key={f.key} className="text-foreground">
                                       {i > 0 && " · "}
-                                      {f.label}: expected <span className="font-medium">{fmtValue(f.expected)}</span>, is{" "}
-                                      <span className="font-medium text-red-700 dark:text-red-400">{fmtValue(f.actual)}</span>
+                                      {f.label}: expected <span className="font-medium">{fmtValue(f.expected, f.key)}</span>, is{" "}
+                                      <span className="font-medium text-red-700 dark:text-red-400">{fmtValue(f.actual, f.key)}</span>
                                     </span>
                                   ))}
                                 </div>

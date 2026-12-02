@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CampaignSettings } from "./queries-ads-dashboard";
 import {
   describeMatch,
+  effectiveBidding,
+  CAMPAIGN_FIELDS,
   evaluateCampaign,
   evaluateCompliance,
   matchesStandard,
@@ -17,12 +19,19 @@ function campaign(over: Partial<CampaignSettings> = {}): CampaignSettings {
     status: "ENABLED",
     type: "SEARCH",
     biddingStrategy: "MAXIMIZE_CONVERSIONS",
+    biddingRaw: "MAXIMIZE_CONVERSIONS",
     adServing: "OPTIMIZE",
     dailyBudget: 50,
-    budgetDelivery: "STANDARD",
     budgetShared: false,
     trackingTemplate: "",
-    networks: { googleSearch: true, searchPartners: false, display: false, youtube: false },
+    trackingSource: null,
+    finalUrlSuffix: "",
+    finalUrlSuffixSource: null,
+    locationTargeting: "PRESENCE",
+    networks: { searchPartners: false, display: false },
+    aiMax: false,
+    textCustomization: false,
+    finalUrlExpansion: false,
     ...over,
   };
 }
@@ -33,7 +42,7 @@ function standard(over: Partial<Standard> = {}): Standard {
     name: "Search baseline",
     enabled: true,
     match: { channelType: "SEARCH" },
-    campaignExpected: { budgetDelivery: "STANDARD", networkDisplay: false },
+    campaignExpected: { locationTargeting: "PRESENCE", networkDisplay: false },
     adGroupExpected: {},
     ...over,
   };
@@ -58,7 +67,7 @@ describe("evaluateCampaign", () => {
   });
 
   it("errors and lists the mismatching fields", () => {
-    const v = evaluateCampaign(campaign({ networks: { googleSearch: true, searchPartners: false, display: true, youtube: false } }), [standard()]);
+    const v = evaluateCampaign(campaign({ networks: { searchPartners: false, display: true } }), [standard()]);
     expect(v.verdict).toBe("error");
     expect(v.failures).toEqual([{ key: "networkDisplay", label: "Display Network", expected: false, actual: true }]);
   });
@@ -69,8 +78,8 @@ describe("evaluateCampaign", () => {
   });
 
   it("uses the first matching enabled standard", () => {
-    const first = standard({ id: "a", name: "A", campaignExpected: { budgetDelivery: "ACCELERATED" } });
-    const second = standard({ id: "b", name: "B", campaignExpected: { budgetDelivery: "STANDARD" } });
+    const first = standard({ id: "a", name: "A", campaignExpected: { locationTargeting: "PRESENCE_OR_INTEREST" } });
+    const second = standard({ id: "b", name: "B", campaignExpected: { locationTargeting: "PRESENCE" } });
     const v = evaluateCampaign(campaign(), [first, second]);
     expect(v.standardId).toBe("a");
     expect(v.verdict).toBe("error"); // governed by A, which wants ACCELERATED
@@ -83,7 +92,7 @@ describe("needs review", () => {
   it("does not score network toggles on Performance Max", () => {
     const pmax = campaign({
       type: "PERFORMANCE_MAX",
-      networks: { googleSearch: false, searchPartners: false, display: true, youtube: true },
+      networks: { searchPartners: false, display: true },
     });
     const v = evaluateCampaign(pmax, [anyType]);
     expect(v.verdict).toBe("review");
@@ -95,7 +104,7 @@ describe("needs review", () => {
 
   it("does not pass or fail an enum Google returned no real value for", () => {
     for (const unknown of ["", "UNKNOWN", "UNSPECIFIED", "UNAVAILABLE"]) {
-      const v = evaluateCampaign(campaign({ adServing: unknown }), [
+      const v = evaluateCampaign(campaign({ adServing: unknown, biddingRaw: "MANUAL_CPC", biddingStrategy: "MANUAL_CPC" }), [
         standard({ campaignExpected: { adServing: "OPTIMIZE" } }),
       ]);
       expect(v.verdict).toBe("review");
@@ -104,11 +113,11 @@ describe("needs review", () => {
   });
 
   it("a definite failure still wins over an unverifiable field", () => {
-    const v = evaluateCampaign(campaign({ adServing: "UNKNOWN", budgetDelivery: "ACCELERATED" }), [
-      standard({ campaignExpected: { adServing: "OPTIMIZE", budgetDelivery: "STANDARD" } }),
+    const v = evaluateCampaign(campaign({ adServing: "UNKNOWN", biddingRaw: "MANUAL_CPC", biddingStrategy: "MANUAL_CPC", locationTargeting: "PRESENCE_OR_INTEREST" }), [
+      standard({ campaignExpected: { adServing: "OPTIMIZE", locationTargeting: "PRESENCE" } }),
     ]);
     expect(v.verdict).toBe("error");
-    expect(v.failures.map((f) => f.key)).toEqual(["budgetDelivery"]);
+    expect(v.failures.map((f) => f.key)).toEqual(["locationTargeting"]);
     expect(v.unverified.map((f) => f.key)).toEqual(["adServing"]);
   });
 
@@ -125,7 +134,7 @@ describe("evaluateCompliance", () => {
   it("summarises passed/errors/unmatched and compliance over evaluated only", () => {
     const campaigns = [
       campaign({ campaignId: "ok" }),
-      campaign({ campaignId: "bad", networks: { googleSearch: true, searchPartners: false, display: true, youtube: false } }),
+      campaign({ campaignId: "bad", networks: { searchPartners: false, display: true } }),
       campaign({ campaignId: "other", type: "PERFORMANCE_MAX" }),
     ];
     const { summary } = evaluateCompliance(campaigns, [standard()]);
@@ -234,5 +243,66 @@ describe("ad-group checks", () => {
     expect(needsAdGroups([standard()])).toBe(false);
     expect(needsAdGroups([withAdGroups({ hasActiveAd: true })])).toBe(true);
     expect(needsAdGroups([{ ...withAdGroups({ hasActiveAd: true }), enabled: false }])).toBe(false);
+  });
+});
+
+describe("checked against how Google Ads actually works", () => {
+  it("names bidding the way the UI does: a target inside Maximize conversions is Target CPA", () => {
+    const b = (type: string, extra: Partial<{ portfolio: boolean; targetCpaMicros: number; targetRoas: number }> = {}) =>
+      effectiveBidding({ type, portfolio: false, targetCpaMicros: 0, targetRoas: 0, ...extra });
+    expect(b("MAXIMIZE_CONVERSIONS")).toBe("MAXIMIZE_CONVERSIONS");
+    expect(b("MAXIMIZE_CONVERSIONS", { targetCpaMicros: 150_000_000 })).toBe("TARGET_CPA");
+    expect(b("MAXIMIZE_CONVERSION_VALUE", { targetRoas: 4 })).toBe("TARGET_ROAS");
+    expect(b("TARGET_CPA")).toBe("TARGET_CPA"); // portfolio / legacy standalone
+    expect(b("ENHANCED_CPC")).toBe("MANUAL_CPC"); // retired 2025, behaves as Manual CPC
+    expect(b("MAXIMIZE_CONVERSIONS", { portfolio: true })).toBe(""); // target lives on the portfolio
+  });
+
+  it("a portfolio Maximize strategy can't be judged, so it needs review", () => {
+    const v = evaluateCampaign(campaign({ biddingStrategy: "" }), [
+      standard({ campaignExpected: { biddingStrategy: "TARGET_CPA" } }),
+    ]);
+    expect(v.verdict).toBe("review");
+  });
+
+  it("ad rotation reads as Optimize under Smart Bidding, as Google applies it", () => {
+    const std = standard({ campaignExpected: { adServing: "ROTATE_INDEFINITELY" } });
+    const smart = campaign({ biddingRaw: "MAXIMIZE_CONVERSIONS", adServing: "ROTATE_INDEFINITELY" });
+    expect(evaluateCampaign(smart, [std]).verdict).toBe("error");
+    const manual = campaign({ biddingRaw: "MANUAL_CPC", biddingStrategy: "MANUAL_CPC", adServing: "ROTATE_INDEFINITELY" });
+    expect(evaluateCampaign(manual, [std]).verdict).toBe("passed");
+  });
+
+  it("tracking counts when inherited from the account", () => {
+    const std = standard({ campaignExpected: { trackingTemplateSet: true } });
+    expect(evaluateCampaign(campaign({ trackingTemplate: "{lpurl}?x=1", trackingSource: "account" }), [std]).verdict).toBe("passed");
+    expect(evaluateCampaign(campaign(), [std]).verdict).toBe("error");
+  });
+
+  it("AI Max checks fail when on, and need review when they couldn't be read", () => {
+    const std = standard({ campaignExpected: { aiMax: false, finalUrlExpansion: false } });
+    expect(evaluateCampaign(campaign(), [std]).verdict).toBe("passed");
+    const on = evaluateCampaign(campaign({ aiMax: true, finalUrlExpansion: true }), [std]);
+    expect(on.failures.map((f) => f.key)).toEqual(["aiMax", "finalUrlExpansion"]);
+    const unread = evaluateCampaign(campaign({ aiMax: null, finalUrlExpansion: null }), [std]);
+    expect(unread.verdict).toBe("review");
+    expect(unread.unverified.map((u) => u.reason)).toEqual(["unknown", "unknown"]);
+  });
+
+  it("Search-only settings don't apply to PMax", () => {
+    const anyType = standard({ match: {}, campaignExpected: { aiMax: false, locationTargeting: "PRESENCE" } });
+    const v = evaluateCampaign(campaign({ type: "PERFORMANCE_MAX", aiMax: null }), [anyType]);
+    expect(v.verdict).toBe("review");
+    expect(v.unverified).toEqual([{ key: "aiMax", label: "AI Max", expected: false, reason: "not_applicable" }]);
+  });
+
+  it("retired settings are no longer offered or enforced", () => {
+    const keys = CAMPAIGN_FIELDS.map((f) => f.key);
+    for (const gone of ["budgetDelivery", "networkGoogleSearch", "networkYouTube"]) expect(keys).not.toContain(gone);
+    const bids = CAMPAIGN_FIELDS.find((f) => f.key === "biddingStrategy")!.options!.map((o) => o.value);
+    expect(bids).not.toContain("ENHANCED_CPC");
+    // An old standard that still carries one is ignored, not failed.
+    const old = standard({ campaignExpected: { budgetDelivery: "STANDARD", networkYouTube: false } });
+    expect(evaluateCampaign(campaign(), [old]).verdict).toBe("passed");
   });
 });

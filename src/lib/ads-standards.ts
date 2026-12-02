@@ -28,23 +28,56 @@ export const CAMPAIGN_TYPES = ["SEARCH", "PERFORMANCE_MAX", "DISPLAY", "VIDEO", 
 export type EnforceableField = {
   key: string;
   label: string;
-  group: "settings" | "networks";
+  hint?: string;
+  group: "settings" | "networks" | "ai_max";
   type: "enum" | "bool";
   options?: { value: string; label: string }[];
   boolLabels?: [yes: string, no: string];
-  actual: (c: CampaignSettings) => string | boolean;
-  // Campaign types the setting means nothing for. The editor hides it there,
-  // and an existing standard that enforces it anyway sends the campaign to
-  // "needs review" rather than reporting a false error.
-  notApplicableTo?: string[];
+  // null = Google didn't give us a value we can judge.
+  actual: (c: CampaignSettings) => string | boolean | null;
+  // Campaign types the setting exists for (absent = every type). The editor
+  // hides it elsewhere, and an existing standard that enforces it anyway
+  // sends the campaign to "needs review" rather than a false error.
+  appliesTo?: string[];
 };
 
-// Performance Max picks its own inventory: it has no network toggles, so
-// whatever the API echoes back for them isn't a setting anyone chose.
-const NETWORK_NA = ["PERFORMANCE_MAX"];
 const ON_OFF: [string, string] = ["On", "Off"];
 
-// Campaign-level enforceable settings, read straight off the live settings.
+// Smart Bidding strategies. With any of them Google always uses the
+// "Optimize" ad rotation, whatever the setting says (Google Ads Help 112876).
+const SMART_BIDDING = new Set(["MAXIMIZE_CONVERSIONS", "TARGET_CPA", "MAXIMIZE_CONVERSION_VALUE", "TARGET_ROAS"]);
+
+// The strategy as the Google Ads UI names it. For a standard Search campaign
+// a CPA / ROAS target is an option inside Maximize conversions / conversion
+// value (MaximizeConversions.target_cpa_micros), so the API reports
+// MAXIMIZE_CONVERSIONS even when the UI says "Target CPA". Enhanced CPC was
+// retired for Search/Display in 2025 and now behaves as Manual CPC. A
+// portfolio Maximize strategy keeps its target on the portfolio, which isn't
+// read here, so it can't be told apart: "".
+export function effectiveBidding(b: {
+  type: string;
+  portfolio: boolean;
+  targetCpaMicros: number;
+  targetRoas: number;
+}): string {
+  if (b.type === "ENHANCED_CPC") return "MANUAL_CPC";
+  if (b.type === "MAXIMIZE_CONVERSIONS") {
+    if (b.targetCpaMicros > 0) return "TARGET_CPA";
+    return b.portfolio ? "" : "MAXIMIZE_CONVERSIONS";
+  }
+  if (b.type === "MAXIMIZE_CONVERSION_VALUE") {
+    if (b.targetRoas > 0) return "TARGET_ROAS";
+    return b.portfolio ? "" : "MAXIMIZE_CONVERSION_VALUE";
+  }
+  return b.type;
+}
+
+// Campaign-level settings, each checked against the Google Ads API v25
+// reference and the Google Ads Help Center (2026-12). Left out on purpose:
+// budget delivery (Accelerated was removed in 2019 — everything is Standard),
+// the Google Search network toggle (always on for Search), the YouTube
+// network toggle (not a Search setting) and campaign-level broad match
+// (retired into AI Max in 2026).
 export const CAMPAIGN_FIELDS: EnforceableField[] = [
   {
     key: "biddingStrategy",
@@ -52,60 +85,121 @@ export const CAMPAIGN_FIELDS: EnforceableField[] = [
     group: "settings",
     type: "enum",
     options: [
-      { value: "MAXIMIZE_CONVERSIONS", label: "Maximize conversions" },
+      { value: "MAXIMIZE_CONVERSIONS", label: "Maximize conversions (no target)" },
       { value: "TARGET_CPA", label: "Target CPA" },
-      { value: "MAXIMIZE_CONVERSION_VALUE", label: "Maximize conversion value" },
+      { value: "MAXIMIZE_CONVERSION_VALUE", label: "Maximize conversion value (no target)" },
       { value: "TARGET_ROAS", label: "Target ROAS" },
       { value: "TARGET_SPEND", label: "Maximize clicks" },
+      { value: "TARGET_IMPRESSION_SHARE", label: "Target impression share" },
       { value: "MANUAL_CPC", label: "Manual CPC" },
-      { value: "ENHANCED_CPC", label: "Enhanced CPC" },
     ],
     actual: (c) => c.biddingStrategy,
   },
   {
+    key: "locationTargeting",
+    label: "Location targeting",
+    hint: "Who sees ads: people in the area, or also people only searching about it.",
+    group: "settings",
+    type: "enum",
+    options: [
+      { value: "PRESENCE", label: "Presence" },
+      { value: "PRESENCE_OR_INTEREST", label: "Presence or interest" },
+    ],
+    actual: (c) => c.locationTargeting,
+  },
+  {
     key: "adServing",
     label: "Ad rotation",
+    hint: "With Smart Bidding Google always optimizes, whatever this is set to.",
     group: "settings",
     type: "enum",
     options: [
       { value: "OPTIMIZE", label: "Optimize" },
       { value: "ROTATE_INDEFINITELY", label: "Rotate indefinitely" },
     ],
-    actual: (c) => c.adServing,
-    notApplicableTo: ["PERFORMANCE_MAX"],
-  },
-  {
-    key: "budgetDelivery",
-    label: "Budget delivery",
-    group: "settings",
-    type: "enum",
-    options: [
-      { value: "STANDARD", label: "Standard" },
-      { value: "ACCELERATED", label: "Accelerated" },
-    ],
-    actual: (c) => c.budgetDelivery,
+    actual: (c) => (SMART_BIDDING.has(c.biddingRaw) ? "OPTIMIZE" : c.adServing),
+    appliesTo: ["SEARCH", "DISPLAY"],
   },
   {
     key: "budgetShared",
     label: "Shared budget",
     group: "settings",
     type: "bool",
-    boolLabels: ["Uses one", "Has its own budget"],
+    boolLabels: ["Uses one", "Own budget"],
     actual: (c) => c.budgetShared,
   },
   {
     key: "trackingTemplateSet",
     label: "Tracking template",
+    hint: "Campaign's own, or inherited from the account.",
     group: "settings",
     type: "bool",
     boolLabels: ["Set", "Not set"],
     actual: (c) => c.trackingTemplate !== "",
   },
-  { key: "networkGoogleSearch", label: "Google Search", group: "networks", type: "bool", boolLabels: ON_OFF, actual: (c) => c.networks.googleSearch, notApplicableTo: NETWORK_NA },
-  { key: "networkSearchPartners", label: "Search partners", group: "networks", type: "bool", boolLabels: ON_OFF, actual: (c) => c.networks.searchPartners, notApplicableTo: NETWORK_NA },
-  { key: "networkDisplay", label: "Display Network", group: "networks", type: "bool", boolLabels: ON_OFF, actual: (c) => c.networks.display, notApplicableTo: NETWORK_NA },
-  { key: "networkYouTube", label: "YouTube", group: "networks", type: "bool", boolLabels: ON_OFF, actual: (c) => c.networks.youtube, notApplicableTo: NETWORK_NA },
+  {
+    key: "finalUrlSuffixSet",
+    label: "Final URL suffix",
+    hint: "Campaign's own, or inherited from the account.",
+    group: "settings",
+    type: "bool",
+    boolLabels: ["Set", "Not set"],
+    actual: (c) => c.finalUrlSuffix !== "",
+  },
+  {
+    key: "networkSearchPartners",
+    label: "Search partners",
+    hint: "Includes YouTube search results.",
+    group: "networks",
+    type: "bool",
+    boolLabels: ON_OFF,
+    actual: (c) => c.networks.searchPartners,
+    appliesTo: ["SEARCH"],
+  },
+  {
+    key: "networkDisplay",
+    label: "Display Network",
+    group: "networks",
+    type: "bool",
+    boolLabels: ON_OFF,
+    actual: (c) => c.networks.display,
+    appliesTo: ["SEARCH"],
+  },
+  {
+    key: "aiMax",
+    label: "AI Max",
+    hint: "Keywords match like broad match while it's on.",
+    group: "ai_max",
+    type: "bool",
+    boolLabels: ON_OFF,
+    actual: (c) => c.aiMax,
+    appliesTo: ["SEARCH"],
+  },
+  {
+    key: "textCustomization",
+    label: "Text customization",
+    hint: "Google writes ad text; pinned headlines can be ignored.",
+    group: "ai_max",
+    type: "bool",
+    boolLabels: ON_OFF,
+    actual: (c) => c.textCustomization,
+    appliesTo: ["SEARCH"],
+  },
+  {
+    key: "finalUrlExpansion",
+    label: "Final URL expansion",
+    hint: "Google may send clicks to other pages on the site.",
+    group: "ai_max",
+    type: "bool",
+    boolLabels: ON_OFF,
+    actual: (c) => c.finalUrlExpansion,
+    appliesTo: ["SEARCH"],
+  },
 ];
+
+export function fieldAppliesTo(f: { appliesTo?: string[] }, type: string): boolean {
+  return !type || !f.appliesTo || f.appliesTo.includes(type);
+}
 
 const FIELD_BY_KEY = new Map(CAMPAIGN_FIELDS.map((f) => [f.key, f]));
 
@@ -128,6 +222,7 @@ const STRENGTH_RANK: Record<string, number> = { POOR: 1, AVERAGE: 2, GOOD: 3, EX
 export type AdGroupField = {
   key: string;
   label: string;
+  hint?: string;
   type: "enum" | "check"; // "check": on or off, nothing to choose
   options?: { value: string; label: string }[];
   // Does this ad group break the rule? Returns a short reason, or null.
@@ -146,6 +241,7 @@ export const AD_GROUP_FIELDS: AdGroupField[] = [
   {
     key: "minAdStrength",
     label: "Minimum ad strength (responsive search ads)",
+    hint: "Google's guidance score; it doesn't decide whether an ad serves.",
     type: "enum",
     options: [
       { value: "AVERAGE", label: "Average+" },
@@ -258,12 +354,12 @@ export function evaluateCampaign(
   for (const [key, expected] of Object.entries(std.campaignExpected)) {
     const field = FIELD_BY_KEY.get(key);
     if (!field) continue;
-    if (field.notApplicableTo?.includes(c.type)) {
+    if (!fieldAppliesTo(field, c.type)) {
       unverified.push({ key, label: field.label, expected, reason: "not_applicable" });
       continue;
     }
     const actual = field.actual(c);
-    if (field.type === "enum" && typeof actual === "string" && UNKNOWN_ENUM.has(actual)) {
+    if (actual === null || (field.type === "enum" && typeof actual === "string" && UNKNOWN_ENUM.has(actual))) {
       unverified.push({ key, label: field.label, expected, reason: "unknown" });
       continue;
     }

@@ -11,6 +11,7 @@ import {
   CAMPAIGN_FIELDS,
   CAMPAIGN_TYPES,
   describeMatch,
+  fieldAppliesTo,
   type EnforceableField,
   type Expected,
   type MatchRule,
@@ -45,9 +46,7 @@ function valueLabel(f: EnforceableField, v: string | boolean): string {
   return f.options?.find((o) => o.value === v)?.label ?? enumLabel(v);
 }
 
-function appliesTo(f: EnforceableField, type: string): boolean {
-  return !type || !f.notApplicableTo?.includes(type);
-}
+const appliesTo = fieldAppliesTo;
 
 // Plain-language list of what a standard checks, for its card.
 function ruleSummary(s: Standard): string[] {
@@ -77,11 +76,13 @@ type Choice = { value: string; label: string };
 // are one-click buttons; a long list (bidding strategy) is a dropdown.
 function SettingRow({
   label,
+  hint,
   value,
   onChange,
   choices,
 }: {
   label: string;
+  hint?: string;
   value: string;
   onChange: (v: string) => void;
   choices: Choice[];
@@ -90,7 +91,10 @@ function SettingRow({
   const all: Choice[] = [{ value: NOT_CHECKED, label: "Don't check" }, ...choices];
   return (
     <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-      <span className={cn("text-sm", on ? "font-medium text-foreground" : "text-muted-foreground")}>{label}</span>
+      <div className="min-w-0">
+        <div className={cn("text-sm", on ? "font-medium text-foreground" : "text-muted-foreground")}>{label}</div>
+        {hint && <div className="text-xs text-muted-foreground">{hint}</div>}
+      </div>
       {all.length <= 4 ? (
         <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
           {all.map((c) => {
@@ -186,6 +190,7 @@ function Editor({
   const adGroupsApply = AD_GROUP_FIELD_TYPES.includes(channelType);
   const settingFields = CAMPAIGN_FIELDS.filter((f) => f.group === "settings" && appliesTo(f, channelType));
   const networkFields = CAMPAIGN_FIELDS.filter((f) => f.group === "networks" && appliesTo(f, channelType));
+  const aiMaxFields = CAMPAIGN_FIELDS.filter((f) => f.group === "ai_max" && appliesTo(f, channelType));
 
   const match: MatchRule = {
     ...(channelType ? { channelType } : {}),
@@ -302,6 +307,7 @@ function Editor({
             <SettingRow
               key={f.key}
               label={f.label}
+              hint={f.hint}
               value={campaign[f.key]}
               onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
               choices={fieldChoices(f)}
@@ -315,6 +321,22 @@ function Editor({
               <SettingRow
                 key={f.key}
                 label={f.label}
+                hint={f.hint}
+                value={campaign[f.key]}
+                onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
+                choices={fieldChoices(f)}
+              />
+            ))}
+          </Section>
+        )}
+
+        {aiMaxFields.length > 0 && (
+          <Section title="AI Max">
+            {aiMaxFields.map((f) => (
+              <SettingRow
+                key={f.key}
+                label={f.label}
+                hint={f.hint}
                 value={campaign[f.key]}
                 onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
                 choices={fieldChoices(f)}
@@ -329,6 +351,7 @@ function Editor({
               <SettingRow
                 key={f.key}
                 label={f.label}
+                hint={f.hint}
                 value={adGroup[f.key]}
                 onChange={(v) => setAdGroup((p) => ({ ...p, [f.key]: v }))}
                 choices={f.type === "check" ? [{ value: "true", label: "Check" }] : (f.options ?? [])}
