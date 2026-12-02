@@ -101,7 +101,7 @@ function Editor({
             <option value="">Select an action…</option>
             {options.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name} ({a.conversions} in 30d)
+                {a.name} ({Math.round(a.conversions * 10) / 10} in 30d)
               </option>
             ))}
           </AdminSelect>
@@ -188,10 +188,17 @@ export function ReconciliationMappingsManager({
   async function remove(m: ReconMapping) {
     if (!confirm(`Delete mapping “${m.label}”?`)) return;
     setBusyId(m.id);
+    setError(null);
     try {
-      await fetch(`/api/ads/reconciliation/mappings/${m.id}`, { method: "DELETE" });
+      const res = await fetch(`/api/ads/reconciliation/mappings/${m.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? `Delete failed (${res.status})`);
+      }
       await loadMappings();
       onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusyId(null);
     }

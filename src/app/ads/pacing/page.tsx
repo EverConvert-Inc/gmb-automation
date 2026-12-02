@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { Card, CardContent } from "@/components/ui/card";
 import { GoogleAdsPacingTable } from "@/components/google-ads-pacing-table";
 import { getPacingOverview } from "@/lib/queries-google-ads-pacing";
-import { firstOfMonthIsoEastern } from "@/lib/date-utils";
-import { money0, pacePct, signedMoney } from "@/lib/google-ads-format";
+import { yesterdayIsoEastern } from "@/lib/date-utils";
+import { money0, pacePct } from "@/lib/google-ads-format";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Google Ads — Pacing" };
@@ -27,9 +27,10 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
 }
 
 export default async function GoogleAdsPacingPage() {
-  const monthStart = firstOfMonthIsoEastern();
-  const data = await getPacingOverview(monthStart);
-  const { totals } = data;
+  // Through yesterday (the last complete day): on the 1st this is still the
+  // whole previous month rather than an empty page.
+  const data = await getPacingOverview(yesterdayIsoEastern());
+  const { totals, monthStart } = data;
 
   return (
     <div className="space-y-6">
@@ -58,25 +59,25 @@ export default async function GoogleAdsPacingPage() {
               value={money0(totals.spend)}
               sub={totals.monthlyBudget > 0 ? `${Math.round((totals.spend / totals.monthlyBudget) * 100)}% of budget` : undefined}
             />
-            <Kpi label="Pace" value={pacePct(totals.pace)} sub={`${totals.hot} hot · ${totals.cold} under`} />
             <Kpi
-              label="Projected"
-              value={money0(totals.projected)}
-              sub={totals.monthlyBudget > 0 ? `${signedMoney(totals.projected - totals.monthlyBudget)} vs budget` : undefined}
+              label="Pace"
+              value={pacePct(totals.pace)}
+              sub={`${totals.judged} judged · ${totals.hot} hot · ${totals.cold} under`}
             />
+            <Kpi label="Projected" value={money0(totals.projected)} sub="judged accounts only" />
             <Kpi label="Needed / day" value={money0(totals.neededPerDay)} sub={`over ${Math.max(0, data.daysInMonth - data.daysElapsed)} days left`} />
           </div>
 
           <Card>
             <CardContent className="p-0">
-              <GoogleAdsPacingTable rows={data.rows} monthStart={monthStart} />
+              <GoogleAdsPacingTable rows={data.rows} monthStart={monthStart} through={data.through} />
             </CardContent>
           </Card>
 
           <p className="text-xs text-muted-foreground">
-            Account-level from the daily account-health snapshots; expand an account for its campaigns (budgets pulled live).
-            Budget is the daily budget × days in the month; pace is spend against the expected run-rate so far; projected
-            extends the current run-rate to month end.
+            From the daily account-health snapshots, through {data.through}. Projected is month-to-date spend plus the
+            current run-rate for the days left; needed / day is what lands spend on today&apos;s monthly budget. Totals
+            leave out accounts with no current data.
           </p>
         </>
       )}

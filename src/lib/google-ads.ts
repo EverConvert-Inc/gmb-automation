@@ -1017,7 +1017,8 @@ export async function pullAccountHealth(
   const [budgetRows, spendRows, impressionShare, budgetLostShare, rankLostShare, optimizationScore] =
     await Promise.all([
       q(`
-        SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
+        SELECT campaign.id, campaign.name, campaign.status, campaign.serving_status,
+               campaign.advertising_channel_type,
                campaign_budget.id, campaign_budget.amount_micros, campaign_budget.period,
                campaign_budget.explicitly_shared
         FROM campaign`),
@@ -1040,6 +1041,7 @@ export async function pullAccountHealth(
       campaignId: String(r.campaign?.id ?? ""),
       campaignName: String(r.campaign?.name ?? ""),
       status: decodeEnum("CampaignStatus", r.campaign?.status),
+      servingStatus: decodeEnum("CampaignServingStatus", r.campaign?.serving_status),
       channel: decodeEnum("AdvertisingChannelType", r.campaign?.advertising_channel_type),
       budgetId: String(r.campaign_budget?.id ?? ""),
       amountMicros:

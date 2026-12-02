@@ -39,10 +39,25 @@ function shiftMonths(iso: string, months: number): string {
   return first.toISOString().slice(0, 10);
 }
 
-// The window a range is compared against: the same range moved back 7 days
-// (WoW), one calendar month (MoM) or one year (YoY). Both ends move by the
-// same rule, so the comparison window covers the same stretch of the
-// week/month/year as the selected one.
+function lastDayOfMonth(iso: string): string {
+  const [y, m] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+
+function dayCount(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000) + 1;
+}
+
+// The window a range is compared against. Every metric compared is a sum,
+// so both windows must cover the same number of days or the change is
+// biased by the day count alone:
+//   - WoW: the same range 7 days earlier.
+//   - MoM / YoY on whole calendar months (1st to last day): the same whole
+//     months one month / one year back — that is what a month-over-month
+//     report means, even when the months differ in length.
+//   - MoM / YoY on any other range: a window of the same length ending on
+//     the same day one month / one year back (clamped to that month's last
+//     day, e.g. Mar 31 -> Feb 28).
 export function comparisonRange(
   from: string,
   to: string,
@@ -50,11 +65,11 @@ export function comparisonRange(
 ): { from: string; to: string } {
   if (mode === "wow") return { from: shiftDays(from, -7), to: shiftDays(to, -7) };
   const months = mode === "mom" ? -1 : -12;
-  const priorFrom = shiftMonths(from, months);
+  if (from.endsWith("-01") && to === lastDayOfMonth(to)) {
+    return { from: shiftMonths(from, months), to: lastDayOfMonth(shiftMonths(to, months)) };
+  }
   const priorTo = shiftMonths(to, months);
-  // Clamping can only pull dates earlier, never reorder them, but keep the
-  // range well-formed regardless.
-  return { from: priorFrom <= priorTo ? priorFrom : priorTo, to: priorTo };
+  return { from: shiftDays(priorTo, -(dayCount(from, to) - 1)), to: priorTo };
 }
 
 // Percent change, or null when there is no baseline to divide by.
@@ -77,6 +92,9 @@ export type ChangeKind =
 
 export function describeChange(current: number, prior: number | null): ChangeKind {
   if (prior === null) return { kind: "new" };
+  // A negative baseline (only the derived gap rows can be negative) flips
+  // the sign of a percentage, so none is printed.
+  if (prior < 0) return { kind: "na" };
   const pct = pctChange(current, prior);
   if (pct === null) return current === 0 ? { kind: "none" } : { kind: "new" };
   if (!Number.isFinite(pct)) return { kind: "na" };

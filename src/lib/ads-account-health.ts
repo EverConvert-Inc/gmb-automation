@@ -16,6 +16,10 @@ export type BudgetCampaignRow = {
   amountMicros: number | null;
   period: string; // DAILY | CUSTOM_PERIOD | ...
   explicitlyShared: boolean | null;
+  // campaign.serving_status: ENDED (end date passed) and PENDING (start date
+  // in the future) campaigns are ENABLED but can't spend, so their budget
+  // isn't counted. Absent on rows from before this field was pulled.
+  servingStatus?: string;
 };
 
 export type BudgetRollup = {
@@ -39,13 +43,15 @@ export type BudgetRollup = {
 };
 
 // A budget only constrains spend through campaigns that are running, so
-// paused and removed campaigns are ignored. This reads current state, which
+// paused and removed campaigns are ignored, as are enabled ones that can't
+// serve yet or any more (start date ahead, end date passed). This reads current state, which
 // is right for a budget (Google keeps no budget history in these fields).
 export function rollupBudgets(rows: BudgetCampaignRow[]): BudgetRollup {
   const byBudget = new Map<string, BudgetRollup["budgets"][number]>();
   let naive = 0;
   for (const r of rows) {
     if (r.status !== "ENABLED" || !r.budgetId) continue;
+    if (r.servingStatus === "ENDED" || r.servingStatus === "PENDING") continue;
     const amount = r.amountMicros === null ? null : r.amountMicros / 1_000_000;
     if (r.period === "DAILY" && amount !== null) naive += amount;
     const b = byBudget.get(r.budgetId) ?? {
@@ -173,12 +179,31 @@ export function junkShare(conversions: number | null, junk: number | null): numb
 
 export type PacingDay = {
   date: string;
-  dailyBudget: number; // the budget stored with that day's snapshot
+  // The budget in force during that day. Null when unknown — breaks a run.
+  dailyBudget: number | null;
   spend: number | null; // that day's spend; null on rows without it
 };
 
+// A snapshot dated D is written the next morning: its spend is D's, but its
+// budget is read at sync time, i.e. on the morning of D+1. So the budget in
+// force during D is the one stored on the snapshot dated D-1 (read on D's
+// morning). Pairing D's spend with its own row's budget would tag the day a
+// budget was cut with the new, lower budget and read the cut as overspend.
+// `snaps` newest first; a day whose previous snapshot is missing gets a null
+// budget, which ends the run in readPacing.
+export function pairSpendWithBudget(
+  snaps: Array<{ date: string; dailyBudget: number; spend: number | null }>,
+): PacingDay[] {
+  const byDate = new Map(snaps.map((x) => [x.date, x]));
+  return snaps.map((x) => ({
+    date: x.date,
+    dailyBudget: byDate.get(addDays(x.date, -1))?.dailyBudget ?? null,
+    spend: x.spend,
+  }));
+}
+
 export type PacingRead =
-  | { judged: false; reason: "no_budget" | "too_few_days"; days: number }
+  | { judged: false; reason: "no_budget" | "too_few_days" | "non_daily_budget"; days: number }
   | {
       judged: true;
       days: number; // days averaged, all at the current budget
@@ -194,12 +219,17 @@ export type PacingRead =
 // budget turns every cut into "overspending": after a change, only the days
 // since count, and until there are enough of them pacing is not judged at
 // all. `days` is newest first and may contain gaps.
-export function readPacing(days: PacingDay[], currentDailyBudget: number): PacingRead {
+//
+// An account with any running campaign on a non-daily (campaign total)
+// budget isn't judged: that campaign's spend is in the day's spend but its
+// budget can't be in the daily total, so the ratio would read as overspend.
+export function readPacing(days: PacingDay[], currentDailyBudget: number, nonDailyBudgets = 0): PacingRead {
+  if (nonDailyBudgets > 0) return { judged: false, reason: "non_daily_budget", days: 0 };
   if (!(currentDailyBudget > 0)) return { judged: false, reason: "no_budget", days: 0 };
   const run: PacingDay[] = [];
   for (const d of days.slice(0, TRIAGE.pacingWindowDays)) {
     // A cent of tolerance: the amount passes through micros and floats.
-    if (Math.abs(d.dailyBudget - currentDailyBudget) > 0.005) break;
+    if (d.dailyBudget === null || Math.abs(d.dailyBudget - currentDailyBudget) > 0.005) break;
     if (d.spend === null) break;
     run.push(d);
   }
@@ -439,6 +469,8 @@ export function triage(i: TriageInputs, portfolio: Portfolio): Triage {
   if (junkEmergency) note = "Wasted spend is not judged while most conversions are non-lead actions.";
   else if (i.pacing && !i.pacing.judged && i.pacing.reason === "too_few_days") {
     note = `Pacing not judged yet: ${i.pacing.days} day${i.pacing.days === 1 ? "" : "s"} recorded at the current budget (needs ${TRIAGE.pacingMinDays}).`;
+  } else if (i.pacing && !i.pacing.judged && i.pacing.reason === "non_daily_budget") {
+    note = "Pacing not judged: a running campaign uses a campaign-total budget, so daily spend can't be held against the daily budgets.";
   }
 
   const primary = issues[0] ?? null;

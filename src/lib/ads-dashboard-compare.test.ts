@@ -20,9 +20,27 @@ describe("comparisonRange", () => {
     expect(comparisonRange("2026-01-01", "2026-01-31", "mom")).toEqual({ from: "2025-12-01", to: "2025-12-31" });
   });
 
-  it("MoM clamps to the shorter month instead of spilling over", () => {
+  it("MoM on whole months compares whole months", () => {
     expect(comparisonRange("2026-03-01", "2026-03-31", "mom")).toEqual({ from: "2026-02-01", to: "2026-02-28" });
-    expect(comparisonRange("2026-03-29", "2026-03-31", "mom")).toEqual({ from: "2026-02-28", to: "2026-02-28" });
+    expect(comparisonRange("2026-01-01", "2026-03-31", "mom")).toEqual({ from: "2025-12-01", to: "2026-02-28" });
+  });
+
+  it("MoM on any other range keeps the same number of days", () => {
+    const days = (r: { from: string; to: string }) => eachIsoDate(r.from, r.to).length;
+    // The review's cases: these used to come out 28, 33, 31 and 1 days.
+    for (const [f, t] of [
+      ["2027-03-01", "2027-03-30"],
+      ["2027-02-27", "2027-03-28"],
+      ["2026-11-02", "2026-12-01"],
+      ["2027-03-30", "2027-03-31"],
+    ]) {
+      expect(days(comparisonRange(f, t, "mom"))).toBe(days({ from: f, to: t }));
+    }
+    expect(comparisonRange("2026-03-29", "2026-03-31", "mom")).toEqual({ from: "2026-02-26", to: "2026-02-28" });
+  });
+
+  it("YoY keeps the same number of days across Feb 29", () => {
+    expect(comparisonRange("2028-02-28", "2028-02-29", "yoy")).toEqual({ from: "2027-02-27", to: "2027-02-28" });
   });
 
   it("YoY moves back one year and handles Feb 29", () => {
@@ -63,7 +81,7 @@ describe("resolveWindow", () => {
       from: "2026-10-14",
       to: "2026-11-12",
       mode: "mom",
-      prior: { from: "2026-09-14", to: "2026-10-12" },
+      prior: { from: "2026-09-13", to: "2026-10-12" }, // 30 days, like the selected range
     });
     expect(resolveWindow({ from: "2026-11-01' OR 1=1", to: "x" }, defaults).from).toBe("2026-10-14");
   });
@@ -115,5 +133,11 @@ describe("window coverage", () => {
     expect(isFullySynced({ syncedDays: 29, totalDays: 30 })).toBe(false);
     expect(isFullySynced({ syncedDays: 0, totalDays: 30 })).toBe(false);
     expect(isFullySynced({ syncedDays: 0, totalDays: 0 })).toBe(false);
+  });
+});
+
+describe("describeChange with a negative baseline", () => {
+  it("prints no percentage rather than a flipped sign", () => {
+    expect(describeChange(10, -5)).toEqual({ kind: "na" });
   });
 });

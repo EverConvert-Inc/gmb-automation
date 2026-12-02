@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useState } from "react";
+import { fetchJson } from "@/lib/fetch-json";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CampaignRow } from "@/lib/queries-google-ads-overview";
@@ -215,15 +216,13 @@ export function GoogleAdsCampaignTable({
         from: range.from,
         to: range.to,
       });
-      const res = await fetch(`/api/ads/campaign-breakdown?${q.toString()}`);
-      const json = (await res.json()) as {
+      const json = await fetchJson<{
         kind?: "search" | "pmax";
         adGroups?: AdGroupBreakdownRow[];
         assetGroups?: AssetGroupRow[];
         assetsError?: string | null;
         error?: string;
-      };
-      if (!res.ok) throw new Error(json.error ?? "Failed to load breakdown");
+      }>(`/api/ads/campaign-breakdown?${q.toString()}`);
       const done: Breakdown =
         json.kind === "pmax"
           ? { state: "done", kind: "pmax", assetGroups: json.assetGroups ?? [], assetsError: json.assetsError ?? null }

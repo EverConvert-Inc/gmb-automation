@@ -6,10 +6,13 @@ import {
 } from "@/lib/queries-google-ads-reconciliation-mappings";
 import { stringifyError } from "@/lib/leads/sync";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
   const clientId = new URL(req.url).searchParams.get("clientId") ?? "";
+  if (!UUID.test(clientId)) return NextResponse.json({ error: "clientId must be a uuid" }, { status: 400 });
   if (!clientId) {
     return NextResponse.json({ error: "clientId is required" }, { status: 400 });
   }

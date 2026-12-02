@@ -99,3 +99,20 @@ describe("auditConversionActions", () => {
     expect(auditConversionActions([action({})]).summary.junkShare).toBeNull();
   });
 });
+
+describe("lead names aren't read as junk", () => {
+  const audit = (name: string, category: string) => auditAction(action({ name, category, conversions: 3 }));
+  it("Signed Engagement Letter / Strategy Session Booked / Office Visit Scheduled stay leads", () => {
+    for (const [name, cat] of [
+      ["Signed Engagement Letter", "CONVERTED_LEAD"],
+      ["Strategy Session Booked", "BOOK_APPOINTMENT"],
+      ["Office Visit Scheduled", "BOOK_APPOINTMENT"],
+    ]) {
+      expect(audit(name, cat).verdict).not.toBe("junk_counted");
+    }
+  });
+  it("still flags engagement and click-to-call names", () => {
+    expect(audit("Page engagement", "SUBMIT_LEAD_FORM").verdict).toBe("junk_counted");
+    expect(audit("Click to call", "PHONE_CALL_LEAD").verdict).toBe("junk_counted");
+  });
+});

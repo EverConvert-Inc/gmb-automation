@@ -1,50 +1,74 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lte } from "drizzle-orm";
 import { db } from "./db/client";
 import { ppcAccountHealthDaily, ppcClients } from "./db/schema";
+import {
+  addDays,
+  daysBetween,
+  monthToDateWindow,
+  pairSpendWithBudget,
+  readPacing,
+  TRIAGE,
+  type PacingRead,
+} from "./ads-account-health";
 
 // Read side of Google Ads Pacing (/ads/pacing): per-account budget vs spend
-// for a calendar month, from the stored ppc_account_health_daily snapshots the
-// account-health sync already writes. Per-campaign pacing (the expandable
-// drill-down) lives in queries-ads-dashboard.ts (it needs live campaign
-// budgets) but reuses computePacing below so both levels agree.
+// for the month, from the stored ppc_account_health_daily snapshots.
+//
+// Pace is never month-to-date spend against today's budget — budgets are
+// edited mid-month and that reads every cut as overspending. It is the same
+// reading the account-health triage uses (readPacing): average daily spend
+// over the most recent run of days at the CURRENT budget, each day paired
+// with the budget in force that day (pairSpendWithBudget), and not judged
+// until there are enough such days. The expandable per-campaign view lives
+// in queries-ads-dashboard.ts and reuses this account's run window.
 
-export type PacingStatus = "hot" | "on_track" | "cold" | "no_budget" | "no_data";
+export type PacingStatus =
+  | "hot"
+  | "on_track"
+  | "cold"
+  | "settling" // budget changed recently: too few days at the current budget
+  | "no_budget"
+  | "non_daily" // a running campaign has a campaign-total budget
+  | "stale"; // no snapshot recent enough to stand for this month
 
-export type Pacing = {
-  monthlyBudget: number | null; // daily budget × days in month
-  pace: number | null; // spend ÷ expected-by-now
-  projected: number | null; // run-rate to month end
-  vsBudget: number | null; // projected − monthly budget
-  neededPerDay: number | null; // to land exactly on budget over the days left
-  status: PacingStatus;
-};
-
-export type PacingRow = Pacing & {
+export type PacingRow = {
   clientId: string;
   name: string;
-  spend: number; // month to date
+  status: PacingStatus;
   asOf: string | null; // date of the snapshot these numbers came from
+  dailyBudget: number | null; // current, null when none
+  monthlyBudget: number | null; // current daily budget x days in the month
+  spend: number; // month to date
+  pace: number | null; // avg daily spend over the run / current daily budget
+  avgDailySpend: number | null; // over the run
+  runFrom: string | null; // first day of the run pace was read over
+  runDays: number; // days in that run (or recorded so far, when settling)
+  projected: number | null; // spend + run-rate x days left
+  vsBudget: number | null; // projected - monthly budget
+  neededPerDay: number | null; // to land on the monthly budget over the days left
 };
 
 export type PacingTotals = {
   monthlyBudget: number;
   spend: number;
-  pace: number | null;
-  projected: number;
+  pace: number | null; // over judged accounts: sum avg daily spend / sum daily budget
+  projected: number; // judged accounts only
   neededPerDay: number;
   hot: number;
   cold: number;
+  judged: number;
 };
 
 export type PacingOverview = {
   monthStart: string;
+  through: string;
   daysInMonth: number;
-  daysElapsed: number; // from the newest snapshot in the month
+  daysElapsed: number;
   rows: PacingRow[];
   totals: PacingTotals;
 };
 
-// Over budget at ≥110% of the expected run-rate, under at ≤85%.
+// Over budget at >=110% of the current daily budget, under at <=85%.
 const HOT = 1.1;
 const COLD = 0.85;
 
@@ -55,86 +79,161 @@ export function daysInMonthOf(monthStart: string): number {
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
-// The one pacing calc, shared by the account and campaign levels.
-export function computePacing(
-  dailyBudget: number,
-  spend: number,
-  daysElapsed: number,
-  daysInMonth: number,
-): Pacing {
-  const elapsed = Math.min(Math.max(daysElapsed, 0), daysInMonth);
-  const remaining = Math.max(0, daysInMonth - elapsed);
-  const projected = elapsed > 0 ? (spend / elapsed) * daysInMonth : null;
-  if (dailyBudget <= 0) {
-    return { monthlyBudget: null, pace: null, projected, vsBudget: null, neededPerDay: null, status: "no_budget" };
+export function statusFromPacing(read: PacingRead): PacingStatus {
+  if (!read.judged) {
+    if (read.reason === "non_daily_budget") return "non_daily";
+    if (read.reason === "no_budget") return "no_budget";
+    return "settling";
   }
-  const monthlyBudget = dailyBudget * daysInMonth;
-  const expectedByNow = dailyBudget * elapsed;
-  const pace = expectedByNow > 0 ? spend / expectedByNow : null;
-  const neededPerDay = remaining > 0 ? Math.max(0, monthlyBudget - spend) / remaining : 0;
-  const status: PacingStatus =
-    pace === null ? "on_track" : pace >= HOT ? "hot" : pace <= COLD ? "cold" : "on_track";
+  return read.ratio >= HOT ? "hot" : read.ratio <= COLD ? "cold" : "on_track";
+}
+
+// One account's row from its current snapshot and its pacing read. Pure, so
+// the arithmetic is tested on its own.
+export function pacingRow(args: {
+  clientId: string;
+  name: string;
+  asOf: string;
+  dailyBudget: number;
+  spend: number;
+  read: PacingRead;
+  daysInMonth: number;
+  daysElapsed: number;
+}): PacingRow {
+  const { read, daysInMonth, daysElapsed, spend } = args;
+  const daily = args.dailyBudget > 0 ? args.dailyBudget : null;
+  const monthlyBudget = daily === null ? null : daily * daysInMonth;
+  const remaining = Math.max(0, daysInMonth - daysElapsed);
+  const projected = read.judged ? spend + read.avgDailySpend * remaining : null;
   return {
+    clientId: args.clientId,
+    name: args.name,
+    status: statusFromPacing(read),
+    asOf: args.asOf,
+    dailyBudget: daily,
     monthlyBudget,
-    pace,
+    spend,
+    pace: read.judged ? read.ratio : null,
+    avgDailySpend: read.judged ? read.avgDailySpend : null,
+    runFrom: read.judged ? read.from : null,
+    runDays: read.days,
     projected,
-    vsBudget: projected !== null ? projected - monthlyBudget : null,
-    neededPerDay,
-    status,
+    vsBudget: projected !== null && monthlyBudget !== null ? projected - monthlyBudget : null,
+    neededPerDay:
+      monthlyBudget === null ? null : remaining > 0 ? Math.max(0, monthlyBudget - spend) / remaining : 0,
   };
 }
 
-export async function getPacingOverview(monthStart: string): Promise<PacingOverview> {
-  const daysInMonth = daysInMonthOf(monthStart);
+// `through` is the last complete day (yesterday, Eastern). Anchoring the
+// month on it means the 1st still shows the whole previous month, never an
+// empty page.
+export async function getPacingOverview(through: string): Promise<PacingOverview> {
+  const w = monthToDateWindow(through);
+  const daysInMonth = daysInMonthOf(w.monthStart);
+  // One day before the pacing window, for the budget pairing.
+  const from = addDays(through, -TRIAGE.pacingWindowDays);
 
-  const snapshots = await db
-    .select({
-      clientId: ppcAccountHealthDaily.ppcClientId,
-      name: ppcClients.name,
-      date: ppcAccountHealthDaily.date,
-      dailyBudgetMicros: ppcAccountHealthDaily.dailyBudgetMicros,
-      mtdSpendMicros: ppcAccountHealthDaily.mtdSpendMicros,
-    })
-    .from(ppcAccountHealthDaily)
-    .innerJoin(ppcClients, eq(ppcAccountHealthDaily.ppcClientId, ppcClients.id))
-    .where(eq(ppcAccountHealthDaily.monthStart, monthStart))
-    .orderBy(asc(ppcAccountHealthDaily.date));
+  const [clients, snapshots] = await Promise.all([
+    db
+      .select({ id: ppcClients.id, name: ppcClients.name })
+      .from(ppcClients)
+      .where(
+        and(
+          eq(ppcClients.isActive, true),
+          isNotNull(ppcClients.googleAdsOauthTokenId),
+          isNotNull(ppcClients.googleAdsCustomerId),
+        ),
+      )
+      .orderBy(asc(ppcClients.name)),
+    db
+      .select({
+        clientId: ppcAccountHealthDaily.ppcClientId,
+        date: ppcAccountHealthDaily.date,
+        monthStart: ppcAccountHealthDaily.monthStart,
+        dailyBudgetMicros: ppcAccountHealthDaily.dailyBudgetMicros,
+        mtdSpendMicros: ppcAccountHealthDaily.mtdSpendMicros,
+        daySpendMicros: ppcAccountHealthDaily.daySpendMicros,
+        excludedBudgetCount: ppcAccountHealthDaily.excludedBudgetCount,
+      })
+      .from(ppcAccountHealthDaily)
+      .where(and(gte(ppcAccountHealthDaily.date, from), lte(ppcAccountHealthDaily.date, through)))
+      .orderBy(asc(ppcAccountHealthDaily.ppcClientId), desc(ppcAccountHealthDaily.date)),
+  ]);
 
-  // Newest snapshot per account (ascending order → last write wins).
-  const latest = new Map<string, (typeof snapshots)[number]>();
-  for (const s of snapshots) latest.set(s.clientId, s);
+  const byClient = new Map<string, typeof snapshots>();
+  for (const s of snapshots) {
+    const list = byClient.get(s.clientId) ?? [];
+    list.push(s);
+    byClient.set(s.clientId, list);
+  }
 
-  const newestDate = snapshots.length ? snapshots[snapshots.length - 1].date : null;
-  const daysElapsed = newestDate ? Number(newestDate.split("-")[2]) : 0;
+  const rows: PacingRow[] = clients.map((c): PacingRow => {
+    const snaps = byClient.get(c.id) ?? [];
+    const s = snaps[0];
+    // A snapshot from another month, or too old, can't stand for this month.
+    if (!s || s.monthStart !== w.monthStart || daysBetween(s.date, through) > TRIAGE.staleDays) {
+      return {
+        clientId: c.id,
+        name: c.name,
+        status: "stale",
+        asOf: s?.date ?? null,
+        dailyBudget: null,
+        monthlyBudget: null,
+        spend: 0,
+        pace: null,
+        avgDailySpend: null,
+        runFrom: null,
+        runDays: 0,
+        projected: null,
+        vsBudget: null,
+        neededPerDay: null,
+      };
+    }
+    const dailyBudget = micros(s.dailyBudgetMicros);
+    const read = readPacing(
+      pairSpendWithBudget(
+        snaps.map((x) => ({
+          date: x.date,
+          dailyBudget: micros(x.dailyBudgetMicros),
+          spend: x.daySpendMicros === null ? null : micros(x.daySpendMicros),
+        })),
+      ),
+      dailyBudget,
+      s.excludedBudgetCount,
+    );
+    return pacingRow({
+      clientId: c.id,
+      name: c.name,
+      asOf: s.date,
+      dailyBudget,
+      spend: micros(s.mtdSpendMicros),
+      read,
+      daysInMonth,
+      daysElapsed: w.daysElapsed,
+    });
+  });
 
-  const rows: PacingRow[] = [...latest.values()]
-    .map((s): PacingRow => {
-      const spend = micros(s.mtdSpendMicros);
-      const p = computePacing(micros(s.dailyBudgetMicros), spend, Number(s.date.split("-")[2]), daysInMonth);
-      return { clientId: s.clientId, name: s.name, spend, asOf: s.date, ...p };
-    })
-    .sort((a, b) => b.spend - a.spend);
+  rows.sort((a, b) => b.spend - a.spend);
+  return { monthStart: w.monthStart, through, daysInMonth, daysElapsed: w.daysElapsed, rows, totals: pacingTotals(rows) };
+}
 
-  const budgeted = rows.filter((r) => r.monthlyBudget !== null);
-  const totalBudget = budgeted.reduce((n, r) => n + (r.monthlyBudget ?? 0), 0);
-  const totalSpend = rows.reduce((n, r) => n + r.spend, 0);
-  const totalProjected = rows.reduce((n, r) => n + (r.projected ?? 0), 0);
-  const totalNeeded = budgeted.reduce((n, r) => n + (r.neededPerDay ?? 0), 0);
-  const expectedByNow = daysInMonth > 0 ? totalBudget * (daysElapsed / daysInMonth) : 0;
-
+// Totals over accounts with current data. Budget figures only add accounts
+// that have a budget; pace and projected only add accounts whose pace was
+// judged, so neither mixes in an account it can't speak for.
+export function pacingTotals(rows: PacingRow[]): PacingTotals {
+  const current = rows.filter((r) => r.status !== "stale");
+  const budgeted = current.filter((r) => r.monthlyBudget !== null);
+  const judged = current.filter((r) => r.pace !== null);
+  const judgedBudget = judged.reduce((n, r) => n + (r.dailyBudget ?? 0), 0);
+  const judgedAvg = judged.reduce((n, r) => n + (r.avgDailySpend ?? 0), 0);
   return {
-    monthStart,
-    daysInMonth,
-    daysElapsed,
-    rows,
-    totals: {
-      monthlyBudget: totalBudget,
-      spend: totalSpend,
-      pace: expectedByNow > 0 ? totalSpend / expectedByNow : null,
-      projected: totalProjected,
-      neededPerDay: totalNeeded,
-      hot: rows.filter((r) => r.status === "hot").length,
-      cold: rows.filter((r) => r.status === "cold").length,
-    },
+    monthlyBudget: budgeted.reduce((n, r) => n + (r.monthlyBudget ?? 0), 0),
+    spend: current.reduce((n, r) => n + r.spend, 0),
+    pace: judgedBudget > 0 ? judgedAvg / judgedBudget : null,
+    projected: judged.reduce((n, r) => n + (r.projected ?? 0), 0),
+    neededPerDay: budgeted.reduce((n, r) => n + (r.neededPerDay ?? 0), 0),
+    hot: current.filter((r) => r.status === "hot").length,
+    cold: current.filter((r) => r.status === "cold").length,
+    judged: judged.length,
   };
 }

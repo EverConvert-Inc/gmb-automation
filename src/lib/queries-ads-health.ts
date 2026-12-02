@@ -18,6 +18,7 @@ import {
   median,
   monthToDateWindow,
   quantile,
+  pairSpendWithBudget,
   readPacing,
   triage,
   type PacingRead,
@@ -100,11 +101,13 @@ export async function getAccountHealthOverview(through: string): Promise<Account
     }),
     // Every snapshot in the pacing window, newest first; the first per
     // client is its latest. Older ones are not shown — a client whose
-    // newest snapshot is outside this window has no current data.
+    // newest snapshot is outside this window has no current data. One extra
+    // day back: each day's budget comes from the snapshot before it (see
+    // pairSpendWithBudget).
     db
       .select()
       .from(ppcAccountHealthDaily)
-      .where(and(gte(ppcAccountHealthDaily.date, pacingFrom), lte(ppcAccountHealthDaily.date, through)))
+      .where(and(gte(ppcAccountHealthDaily.date, addDays(pacingFrom, -1)), lte(ppcAccountHealthDaily.date, through)))
       .orderBy(ppcAccountHealthDaily.ppcClientId, desc(ppcAccountHealthDaily.date)),
     // Days with a signed case (few rows).
     db
@@ -198,12 +201,15 @@ export async function getAccountHealthOverview(through: string): Promise<Account
     const junkConversions = nullable(s?.junkConversions);
     const pacing = s
       ? readPacing(
-          snaps.map((x) => ({
-            date: x.date,
-            dailyBudget: micros(x.dailyBudgetMicros),
-            spend: x.daySpendMicros === null ? null : micros(x.daySpendMicros),
-          })),
+          pairSpendWithBudget(
+            snaps.map((x) => ({
+              date: x.date,
+              dailyBudget: micros(x.dailyBudgetMicros),
+              spend: x.daySpendMicros === null ? null : micros(x.daySpendMicros),
+            })),
+          ),
           dailyBudget,
+          s.excludedBudgetCount,
         )
       : null;
 
@@ -242,7 +248,11 @@ export async function getAccountHealthOverview(through: string): Promise<Account
     const sr = searchBy.get(c.id);
     const searchSpend = micros(sr?.costMicros);
     const searchConversions = Number(sr?.conversions ?? 0);
-    const wastedPartial = Number(sr?.syncedDays ?? 0) < TRIAGE.wastedWindowDays;
+    // One missing day is tolerated: before the morning search-terms cron,
+    // yesterday isn't synced yet, and terms and spend both come from the same
+    // synced days, so the ratio stays consistent. Without this every account
+    // read as "partial" each morning until the cron ran.
+    const wastedPartial = Number(sr?.syncedDays ?? 0) < TRIAGE.wastedWindowDays - 1;
     let wasted: TriageInputs["wasted"] = null;
     if (!wastedPartial && searchSpend > 0 && searchConversions > 0) {
       const costPerConversion = searchSpend / searchConversions;

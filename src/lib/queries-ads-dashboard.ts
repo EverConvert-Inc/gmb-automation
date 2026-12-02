@@ -13,8 +13,8 @@ import { getCustomer } from "./google-ads";
 import { auditConversionActions, type AuditActionInput } from "./ads-conversion-audit";
 import { eachIsoDate, type WindowCoverage } from "./ads-dashboard-compare";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
-import { computePacing, daysInMonthOf, type Pacing } from "./queries-google-ads-pacing";
-import { yesterdayIsoEastern } from "./date-utils";
+import { daysInMonthOf, pacingRow, type PacingRow, type PacingStatus } from "./queries-google-ads-pacing";
+import type { PacingRead } from "./ads-account-health";
 import { effectiveBidding, type AdGroupHealth } from "./ads-standards";
 
 // Read side of the Ads Dashboard (/ads). Search terms, keywords and Search
@@ -932,66 +932,157 @@ export async function getPmaxCampaignBreakdown(
 
 // ---- Pacing: live per-campaign budget vs spend for one account -----------
 // The /ads/pacing account rows expand to this. Campaign budgets aren't stored,
-// so they're pulled live (current budgets); month-to-date spend is pulled for
-// the same window. Shares computePacing with the account-level view so both
-// agree. Status is not filtered on the spend query (historical-status trap).
+// so they're pulled live (current budgets). Campaigns are grouped by budget,
+// so a shared budget is counted once, with its campaigns listed under it.
+// Pace is read over the same run of days the account itself was judged on
+// (`runFrom`..`through`, all at the account's current budget) — never
+// month-to-date spend against today's budget. With no run (account not
+// judged), groups show spend only. Status is not filtered on the spend query
+// (historical-status trap).
 
-export type CampaignPacingRow = Pacing & {
+export type CampaignPacingLine = {
   campaignId: string; // Google campaign id
   name: string;
-  type: string | null;
-  shared: boolean;
-  spend: number;
+  type: string;
+  status: string; // ENABLED / PAUSED / REMOVED
+  servingStatus: string; // SERVING / ENDED / PENDING / ...
+  spend: number; // month to date
 };
 
-export async function getCampaignPacing(clientId: string, monthStart: string): Promise<CampaignPacingRow[]> {
+export type BudgetPacingGroup = Omit<PacingRow, "clientId" | "name" | "status" | "asOf"> & {
+  budgetId: string;
+  budgetName: string;
+  shared: boolean; // more than one campaign draws on it
+  period: string;
+  status: PacingStatus | "inactive"; // inactive: no campaign on it can serve
+  campaigns: CampaignPacingLine[];
+};
+
+export async function getCampaignPacing(
+  clientId: string,
+  opts: { monthStart: string; through: string; runFrom: string | null },
+): Promise<BudgetPacingGroup[]> {
   const customer = await liveCustomer(clientId);
+  const { monthStart, through, runFrom } = opts;
   const daysInMonth = daysInMonthOf(monthStart);
-  const lastDay = `${monthStart.slice(0, 8)}${String(daysInMonth).padStart(2, "0")}`;
-  let through = yesterdayIsoEastern();
-  if (through < monthStart) through = monthStart;
-  if (through > lastDay) through = lastDay;
-  const daysElapsed = Number(through.split("-")[2]);
+  const daysElapsed = Number(through.slice(8, 10));
+  const runDays = runFrom ? Math.round((Date.parse(through) - Date.parse(runFrom)) / 86_400_000) + 1 : 0;
 
   const [budgetRows, spendRows] = await Promise.all([
     customer.query(`
-      SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
-             campaign_budget.amount_micros, campaign_budget.period, campaign_budget.explicitly_shared
+      SELECT campaign.id, campaign.name, campaign.status, campaign.serving_status,
+             campaign.advertising_channel_type,
+             campaign_budget.id, campaign_budget.name, campaign_budget.amount_micros,
+             campaign_budget.period
       FROM campaign`) as Promise<GaqlRow[]>,
     customer.query(`
-      SELECT campaign.id, metrics.cost_micros
+      SELECT campaign.id, segments.date, metrics.cost_micros
       FROM campaign
       WHERE segments.date BETWEEN '${monthStart}' AND '${through}'`) as Promise<GaqlRow[]>,
   ]);
 
-  const spendByCampaign = new Map<string, number>();
+  const mtd = new Map<string, number>();
+  const inRun = new Map<string, number>();
   for (const r of spendRows) {
     const id = String((r.campaign ?? {}).id ?? "");
+    const date = String((r.segments ?? {}).date ?? "");
     const cost = Number((r.metrics ?? {}).cost_micros ?? 0) / 1_000_000;
-    spendByCampaign.set(id, (spendByCampaign.get(id) ?? 0) + cost);
+    mtd.set(id, (mtd.get(id) ?? 0) + cost);
+    if (runFrom && date >= runFrom) inRun.set(id, (inRun.get(id) ?? 0) + cost);
   }
 
-  const rows: CampaignPacingRow[] = [];
+  type Acc = {
+    budgetId: string;
+    budgetName: string;
+    period: string;
+    daily: number;
+    campaigns: CampaignPacingLine[];
+    runSpend: number;
+    active: boolean;
+  };
+  const groups = new Map<string, Acc>();
   for (const r of budgetRows) {
-    const campaign = r.campaign ?? {};
-    const budget = (r.campaign_budget ?? {}) as Record<string, unknown>;
-    const id = String(campaign.id ?? "");
-    const status = enumName("CampaignStatus", campaign.status);
-    const spend = spendByCampaign.get(id) ?? 0;
-    // Only campaigns that matter this month: spending, or currently enabled.
-    if (spend <= 0 && status !== "ENABLED") continue;
-    const period = enumName("BudgetPeriod", budget.period);
-    const dailyBudget = period === "DAILY" ? Number(budget.amount_micros ?? 0) / 1_000_000 : 0;
-    rows.push({
+    const c = r.campaign ?? {};
+    const b = (r.campaign_budget ?? {}) as Record<string, unknown>;
+    const id = String(c.id ?? "");
+    const status = enumName("CampaignStatus", c.status);
+    const servingStatus = enumName("CampaignServingStatus", c.serving_status);
+    const spend = mtd.get(id) ?? 0;
+    const canServe = status === "ENABLED" && servingStatus !== "ENDED" && servingStatus !== "PENDING";
+    // Only campaigns that matter this month: spending, or able to serve.
+    if (spend <= 0 && !canServe) continue;
+    const budgetId = String(b.id ?? "") || `campaign:${id}`;
+    const period = enumName("BudgetPeriod", b.period);
+    const g = groups.get(budgetId) ?? {
+      budgetId,
+      budgetName: String(b.name ?? ""),
+      period,
+      daily: period === "DAILY" ? Number(b.amount_micros ?? 0) / 1_000_000 : 0,
+      campaigns: [],
+      runSpend: 0,
+      active: false,
+    };
+    g.campaigns.push({
       campaignId: id,
-      name: String(campaign.name ?? ""),
-      type: enumName("AdvertisingChannelType", campaign.advertising_channel_type),
-      shared: Boolean(budget.explicitly_shared ?? false),
+      name: String(c.name ?? ""),
+      type: enumName("AdvertisingChannelType", c.advertising_channel_type),
+      status,
+      servingStatus,
       spend,
-      ...computePacing(dailyBudget, spend, daysElapsed, daysInMonth),
     });
+    g.runSpend += inRun.get(id) ?? 0;
+    if (canServe) g.active = true;
+    groups.set(budgetId, g);
   }
-  return rows.sort((a, b) => b.spend - a.spend);
+
+  const out: BudgetPacingGroup[] = [...groups.values()].map((g) => {
+    const spend = g.campaigns.reduce((n, c) => n + c.spend, 0);
+    const read: PacingRead = !g.active
+      ? { judged: false, reason: "no_budget", days: 0 }
+      : g.period !== "DAILY"
+        ? { judged: false, reason: "non_daily_budget", days: 0 }
+        : !(g.daily > 0)
+          ? { judged: false, reason: "no_budget", days: 0 }
+          : runDays > 0
+            ? {
+                judged: true,
+                days: runDays,
+                from: runFrom!,
+                avgDailySpend: g.runSpend / runDays,
+                dailyBudget: g.daily,
+                ratio: g.runSpend / runDays / g.daily,
+              }
+            : { judged: false, reason: "too_few_days", days: 0 };
+    const row = pacingRow({
+      clientId: "",
+      name: "",
+      asOf: through,
+      dailyBudget: g.active ? g.daily : 0,
+      spend,
+      read,
+      daysInMonth,
+      daysElapsed,
+    });
+    return {
+      dailyBudget: row.dailyBudget,
+      monthlyBudget: row.monthlyBudget,
+      spend: row.spend,
+      pace: row.pace,
+      avgDailySpend: row.avgDailySpend,
+      runFrom: row.runFrom,
+      runDays: row.runDays,
+      projected: row.projected,
+      vsBudget: row.vsBudget,
+      neededPerDay: row.neededPerDay,
+      budgetId: g.budgetId,
+      budgetName: g.budgetName,
+      shared: g.campaigns.length > 1,
+      period: g.period,
+      status: g.active ? row.status : "inactive",
+      campaigns: g.campaigns.sort((a, b) => b.spend - a.spend),
+    };
+  });
+  return out.sort((a, b) => b.spend - a.spend);
 }
 
 // ---- Audit: live campaign settings for one account -----------------------
@@ -1053,7 +1144,7 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
     FROM campaign
     WHERE campaign.status != 'REMOVED' AND campaign.advertising_channel_type = 'SEARCH'`) as Promise<GaqlRow[]>).then(
     (rows) => ({ rows, error: null as string | null }),
-    (err: unknown) => ({ rows: [] as GaqlRow[], error: err instanceof Error ? err.message : String(err) }),
+    (err: unknown) => ({ rows: [] as GaqlRow[], error: stringifyError(err) }),
   );
 
   const [rows, accountRows, aiMax] = await Promise.all([

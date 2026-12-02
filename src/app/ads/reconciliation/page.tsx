@@ -43,7 +43,10 @@ export default async function GoogleAdsReconciliationPage({
 
       <Card>
         <CardContent className="p-0">
-          <GoogleAdsReconciliationTable accounts={accounts} from={from} to={to} />
+          {/* Keyed on the window so changing it remounts the table — client
+              state survives a search-param change and would otherwise keep
+              the old window's loaded counts. */}
+          <GoogleAdsReconciliationTable key={`${from}|${to}`} accounts={accounts} from={from} to={to} />
         </CardContent>
       </Card>
 

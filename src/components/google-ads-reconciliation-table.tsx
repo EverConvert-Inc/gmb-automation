@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useState } from "react";
+import { fetchJson } from "@/lib/fetch-json";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { RECON_SOURCES, type ReconRow, type ReconStatus, type ReconSummary } from "@/lib/ads-reconciliation";
@@ -24,8 +25,15 @@ function StatusBadge({ status }: { status: ReconStatus }) {
   return <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide", cls)}>{label}</span>;
 }
 
+// Google reports fractional conversions (data-driven attribution), so counts
+// are rounded for display: whole numbers as-is, otherwise one decimal.
+function count(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
 function delta(n: number): string {
-  return n > 0 ? `+${n}` : String(n);
+  return n > 0 ? `+${count(n)}` : count(n);
 }
 
 type Breakdown =
@@ -50,16 +58,12 @@ export function GoogleAdsReconciliationTable({
     async (id: string) => {
       setData((p) => ({ ...p, [id]: { state: "loading" } }));
       try {
-        const res = await fetch(
-          `/api/ads/reconciliation?clientId=${encodeURIComponent(id)}&from=${from}&to=${to}`,
-        );
-        const json = (await res.json()) as {
+        const json = await fetchJson<{
           rows?: ReconRow[];
           summary?: ReconSummary;
           formError?: string | null;
           error?: string;
-        };
-        if (!res.ok) throw new Error(json.error ?? "Failed to load");
+        }>(`/api/ads/reconciliation?clientId=${encodeURIComponent(id)}&from=${from}&to=${to}`);
         setData((p) => ({
           ...p,
           [id]: {
@@ -149,9 +153,9 @@ export function GoogleAdsReconciliationTable({
                             {r.adsConversionActionName || r.adsConversionActionId}
                           </span>
                         </td>
-                        <td className={cn(TD, "text-right tabular-nums")}>{r.adsCount}</td>
+                        <td className={cn(TD, "text-right tabular-nums")}>{count(r.adsCount)}</td>
                         <td className={cn(TD, "text-muted-foreground")}>{sourceLabel(r.source)}</td>
-                        <td className={cn(TD, "text-right tabular-nums")}>{r.sourceCount}</td>
+                        <td className={cn(TD, "text-right tabular-nums")}>{count(r.sourceCount)}</td>
                         <td className={cn(TD, "text-right tabular-nums")}>
                           {delta(r.delta)}
                           {r.diffPct !== null && (

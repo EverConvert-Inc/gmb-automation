@@ -9,3 +9,13 @@ export function formatImpressionShare(v: number | null | undefined): string {
   if (v < IMPRESSION_SHARE_FLOOR) return "<10%";
   return `${(v * 100).toFixed(0)}%`;
 }
+
+// Lost impression share (to rank / to budget) is the other way round: no
+// 10% floor (0% and 5% are real values), but Google caps it, reporting
+// anything above 90% as 0.9001. So it renders as ">90%" at the top and a
+// plain percentage everywhere else.
+export function formatLostImpressionShare(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v > 0.9) return ">90%";
+  return `${(v * 100).toFixed(0)}%`;
+}

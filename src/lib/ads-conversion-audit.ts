@@ -66,20 +66,29 @@ const JUNK_CATEGORY_REASONS: Record<string, string> = {
   BEGIN_CHECKOUT: "E-commerce action on a lead-gen account",
 };
 
-const JUNK_NAME_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+const JUNK_NAME_PATTERNS: Array<{ pattern: RegExp; reason: string; loose?: boolean }> = [
   {
     pattern: /click[s]?[\s-]*to[\s-]*call|tap[\s-]*to[\s-]*call|\btel[\s:_-]*click|phone[\s-]*click/i,
     reason: "Named as a click-to-call — counts the tap, not a completed call",
   },
-  { pattern: /page[\s_-]*view|\bvisit|scroll|time[\s_-]*on[\s_-]*(site|page)|session/i, reason: "Named as a visit/page-view style action, not a lead" },
-  { pattern: /engag|direction/i, reason: "Named as an engagement/directions action, not a lead" },
+  { pattern: /page[\s_-]*view|\bvisit|scroll|time[\s_-]*on[\s_-]*(site|page)|session/i, reason: "Named as a visit/page-view style action, not a lead", loose: true },
+  { pattern: /engag|direction/i, reason: "Named as an engagement/directions action, not a lead", loose: true },
 ];
+
+// Words that name an actual lead, not engagement. The visit / session /
+// engagement / directions patterns are loose ("Signed Engagement Letter",
+// "Strategy Session Booked", "Office Visit Scheduled" are real law-firm
+// leads), so a name carrying one of these is never judged junk by name. The
+// click-to-call pattern is specific and has no such exemption.
+const LEAD_WORDS = /\b(sign(ed)?|retain(ed|er)?|book(ed|ing)?|schedul|appointment|consult|letter|intake|lead|case|form|submi)/i;
 
 function junkReasons(a: AuditActionInput): string[] {
   const reasons: string[] = [];
   const byCategory = JUNK_CATEGORY_REASONS[a.category];
   if (byCategory) reasons.push(byCategory);
-  for (const { pattern, reason } of JUNK_NAME_PATTERNS) {
+  const namesALead = LEAD_WORDS.test(a.name);
+  for (const { pattern, reason, loose } of JUNK_NAME_PATTERNS) {
+    if (loose && namesALead) continue;
     if (pattern.test(a.name) && !reasons.some((r) => r.slice(0, 20) === reason.slice(0, 20))) {
       // A click-to-call filed under a lead category is the worst case:
       // it reads as a web/phone lead in every report.

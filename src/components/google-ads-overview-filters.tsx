@@ -43,9 +43,12 @@ export function GoogleAdsOverviewFilters({
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  // Each param is dropped from the URL only at its own default — the
+  // status default is "enabled", so "all" must stay in the URL to stick.
+  const DEFAULTS: Record<string, string> = { account: "all", status: "enabled", compare: "mom" };
   function set(key: string, value: string) {
     const params = new URLSearchParams(searchParams.toString());
-    if (value === "all") params.delete(key);
+    if (value === DEFAULTS[key]) params.delete(key);
     else params.set(key, value);
     router.push(`?${params.toString()}`);
   }

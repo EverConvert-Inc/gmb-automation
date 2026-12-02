@@ -5,6 +5,7 @@ import {
   median,
   monthToDateWindow,
   pacing,
+  pairSpendWithBudget,
   quantile,
   readPacing,
   rollupBudgets,
@@ -312,5 +313,64 @@ describe("triage", () => {
     expect(rows.sort(compareByTriage).map((r) => r.name)).toEqual([
       "Big non-lead", "Small non-lead", "Overpacing", "Watch", "Quiet big", "Signed gap", "No data",
     ]);
+  });
+});
+
+describe("pairing each day's spend with the budget in force that day", () => {
+  // Snapshot rows as stored: dated D, D's spend, budget read the next morning.
+  const snap = (date: string, dailyBudget: number, spend: number | null) => ({ date, dailyBudget, spend });
+
+  it("takes each day's budget from the snapshot before it", () => {
+    expect(pairSpendWithBudget([snap("2026-12-11", 100, 100), snap("2026-12-10", 100, 200), snap("2026-12-09", 300, 290)])).toEqual([
+      { date: "2026-12-11", dailyBudget: 100, spend: 100 },
+      { date: "2026-12-10", dailyBudget: 300, spend: 200 },
+      { date: "2026-12-09", dailyBudget: null, spend: 290 },
+    ]);
+  });
+
+  it("a budget cut mid-day doesn't read as overspending (the review's Dec 10 case)", () => {
+    // Cut from $300 to $100 at 10am Dec 10; Dec 10 spent $200. Stored rows:
+    // Dec 10/11/12 all carry budget 100 (read the next morning).
+    const stored = [
+      snap("2026-12-12", 100, 100),
+      snap("2026-12-11", 100, 100),
+      snap("2026-12-10", 100, 200),
+      snap("2026-12-09", 300, 300),
+      snap("2026-12-08", 300, 300),
+    ];
+    // Paired the old way (own row's budget) the cut day joins the run: 133/day vs 100.
+    const naive = readPacing(stored.map((x) => ({ ...x })), 100);
+    expect(naive).toMatchObject({ judged: true, days: 3 });
+    expect((naive as { ratio: number }).ratio).toBeCloseTo(1.33, 2);
+    // Paired correctly, Dec 10 belongs to the $300 budget: only 2 days at $100.
+    expect(readPacing(pairSpendWithBudget(stored), 100)).toEqual({ judged: false, reason: "too_few_days", days: 2 });
+    // A day later it's judged on the new budget alone, and on budget.
+    const later = readPacing(pairSpendWithBudget([snap("2026-12-13", 100, 100), ...stored]), 100);
+    expect(later).toMatchObject({ judged: true, days: 3, from: "2026-12-11", ratio: 1 });
+  });
+
+  it("a missing snapshot ends the run instead of guessing", () => {
+    const r = readPacing(pairSpendWithBudget([snap("2026-12-12", 100, 100), snap("2026-12-10", 100, 100)]), 100);
+    expect(r).toEqual({ judged: false, reason: "too_few_days", days: 0 });
+  });
+
+  it("isn't judged when a running campaign has a campaign-total budget", () => {
+    expect(readPacing([day("2026-12-12", 100, 150), day("2026-12-11", 100, 150), day("2026-12-10", 100, 150)], 100, 1)).toEqual({
+      judged: false,
+      reason: "non_daily_budget",
+      days: 0,
+    });
+  });
+});
+
+describe("rollupBudgets — campaigns that can't serve", () => {
+  it("leaves out ended and not-yet-started campaigns' budgets", () => {
+    const r = rollupBudgets([
+      camp({ campaignId: "1", budgetId: "b1", servingStatus: "SERVING" }),
+      camp({ campaignId: "2", budgetId: "b2", servingStatus: "ENDED" }),
+      camp({ campaignId: "3", budgetId: "b3", servingStatus: "PENDING" }),
+    ]);
+    expect(r.dailyBudget).toBe(100);
+    expect(r.budgets.map((b) => b.budgetId)).toEqual(["b1"]);
   });
 });

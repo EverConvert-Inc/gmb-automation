@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getCampaignBreakdown, getPmaxCampaignBreakdown } from "@/lib/queries-ads-dashboard";
 import { stringifyError } from "@/lib/leads/sync";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
@@ -14,6 +16,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const clientId = url.searchParams.get("clientId") ?? "";
+  if (!UUID.test(clientId)) return NextResponse.json({ error: "clientId must be a uuid" }, { status: 400 });
   const campaignId = url.searchParams.get("campaignId") ?? "";
   const type = url.searchParams.get("type") ?? "";
   const from = url.searchParams.get("from") ?? "";

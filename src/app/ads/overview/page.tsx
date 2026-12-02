@@ -8,7 +8,8 @@ import { GoogleAdsCampaignTable } from "@/components/google-ads-campaign-table";
 import { Change, fmtDay } from "@/components/ads-dashboard-ui";
 import { getGoogleAdsOverview, getOverviewComparison } from "@/lib/queries-google-ads-overview";
 import { COMPARE_MODES, resolveWindow } from "@/lib/ads-dashboard-compare";
-import { firstOfMonthIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
+import { yesterdayIsoEastern } from "@/lib/date-utils";
+import { monthToDateWindow } from "@/lib/ads-account-health";
 import { conv1, int, money0, money2, pct2 } from "@/lib/google-ads-format";
 
 export const dynamic = "force-dynamic";
@@ -67,11 +68,16 @@ export default async function GoogleAdsOverviewPage({
   // comparison window is computed from them.
   const w = resolveWindow(
     { from: one(sp.from), to: one(sp.to), compare: one(sp.compare) },
-    { from: firstOfMonthIsoEastern(), to: yesterdayIsoEastern() },
+    // Month to date through yesterday — anchored on yesterday so the 1st
+    // shows last month instead of a window ending before it starts.
+    { from: monthToDateWindow(yesterdayIsoEastern()).monthStart, to: yesterdayIsoEastern() },
   );
   const { from, to } = w;
   const versus = COMPARE_MODES.find((m) => m.key === w.mode)?.versus ?? "";
-  const account = one(sp.account) ?? "all";
+  // Anything that isn't a uuid (a mangled link) falls back to all accounts
+  // rather than reaching a uuid column and erroring the page.
+  const accountRaw = one(sp.account) ?? "all";
+  const account = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountRaw) ? accountRaw : "all";
   const statusRaw = one(sp.status) ?? "enabled";
   const status = (["enabled", "paused", "all"].includes(statusRaw) ? statusRaw : "enabled") as
     | "enabled"
@@ -166,7 +172,15 @@ export default async function GoogleAdsOverviewPage({
           <CardTitle className="text-base">Campaigns</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <GoogleAdsCampaignTable campaigns={data.campaigns} total={data.campaignTotal} range={{ from, to }} />
+          {/* Keyed on the window: client state (loaded ad-group breakdowns)
+              survives a search-param change in the App Router, so without a
+              remount an expanded campaign would keep the old range's numbers. */}
+          <GoogleAdsCampaignTable
+            key={`${from}|${to}|${account}|${status}`}
+            campaigns={data.campaigns}
+            total={data.campaignTotal}
+            range={{ from, to }}
+          />
         </CardContent>
       </Card>
 

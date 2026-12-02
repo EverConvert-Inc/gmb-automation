@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useRef, useState } from "react";
+import { fetchJson } from "@/lib/fetch-json";
 import Link from "next/link";
 import { ChevronRight, Search } from "lucide-react";
 import { AdminSelect } from "@/components/leads/admin-select";
@@ -138,16 +139,14 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
     requested.current.add(id);
     setData((p) => ({ ...p, [id]: { state: "loading" } }));
     try {
-      const res = await fetch(`/api/ads/audit?clientId=${encodeURIComponent(id)}`);
-      const json = (await res.json()) as {
+      const json = await fetchJson<{
         campaigns?: CampaignSettings[];
         verdicts?: CampaignVerdict[];
         summary?: ComplianceSummary;
         adGroupError?: string | null;
         aiMaxError?: string | null;
         error?: string;
-      };
-      if (!res.ok) throw new Error(json.error ?? "Failed to load settings");
+      }>(`/api/ads/audit?clientId=${encodeURIComponent(id)}`);
       setData((p) => ({
         ...p,
         [id]: {
@@ -302,9 +301,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                       {a.name}
                       {d?.state === "done" && (
                         <span className="text-xs font-normal text-muted-foreground">
-                          {d.summary.evaluated === 0
+                          {d.summary.evaluated + d.summary.review === 0
                             ? `· ${d.campaigns.length} campaigns · no standards matched`
-                            : `· ${d.summary.compliancePct === null ? "—" : Math.round(d.summary.compliancePct * 100)}% compliant · ${d.summary.passed} pass · ${d.summary.errors} error${d.summary.review > 0 ? ` · ${d.summary.review} needs review` : ""} · ${d.summary.unmatched} unmatched`}
+                            : `· ${d.summary.compliancePct === null ? "nothing judged yet" : `${Math.round(d.summary.compliancePct * 100)}% compliant`} · ${d.summary.passed} pass · ${d.summary.errors} error${d.summary.review > 0 ? ` · ${d.summary.review} needs review` : ""} · ${d.summary.unmatched} unmatched`}
                         </span>
                       )}
                     </span>

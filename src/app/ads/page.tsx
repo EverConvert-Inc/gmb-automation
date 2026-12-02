@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { formatLostImpressionShare } from "@/lib/ads-impression-share";
 import type { Metadata } from "next";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { fmtConv, fmtDay, fmtInt } from "@/components/ads-dashboard-ui";
@@ -17,12 +18,9 @@ const usd0 = (n: number) =>
 
 // Lost impression share is bounded by Google at both ends: under 10% comes
 // back as 0.0999 and over 90% as 0.9001.
-function fmtLost(v: number | null): string {
-  if (v === null) return "—";
-  if (v < 0.1) return "<10%";
-  if (v > 0.9) return ">90%";
-  return pct(v);
-}
+// Lost impression share has no 10% floor (that's impression share itself),
+// only Google's cap at 90%.
+const fmtLost = formatLostImpressionShare;
 
 const TIER_TEXT: Record<Tier, string> = {
   act: "text-red-700 dark:text-red-400",
@@ -110,7 +108,9 @@ function Row({ r, first }: { r: AccountHealthRow; first: boolean }) {
             ? `${usd0(p.avgDailySpend)}/day against ${usd0(p.dailyBudget)}/day, last ${p.days} days`
             : p?.reason === "too_few_days"
               ? `${p.days} of ${T.pacingMinDays} days recorded at ${usd0(r.dailyBudget)}/day`
-              : p
+              : p?.reason === "non_daily_budget"
+                ? "Not judged: a running campaign uses a campaign-total budget, so its spend has no daily budget to compare with"
+                : p
                 ? "No enabled campaign has a daily budget"
                 : undefined
         }
@@ -144,7 +144,11 @@ function Row({ r, first }: { r: AccountHealthRow; first: boolean }) {
 // src/lib/ads-account-health.ts and this file only presents them.
 export default async function AdsDashboardOverviewPage() {
   const o = await getAccountHealthOverview(yesterdayIsoEastern());
-  const spend = o.rows.reduce((sum, r) => sum + r.mtdSpend, 0);
+  // Only accounts with a current snapshot: a stale one may be last month's
+  // total, which the row itself already hides.
+  const spend = o.rows
+    .filter((r) => r.snapshotDate !== null && r.triage.tier !== "nodata")
+    .reduce((sum, r) => sum + r.mtdSpend, 0);
   const signed = o.rows.reduce((sum, r) => sum + (r.signedMtd ?? 0), 0);
 
   return (

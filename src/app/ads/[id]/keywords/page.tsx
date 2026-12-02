@@ -11,6 +11,7 @@ import {
   fmtCostPerConv,
   fmtDay,
   fmtInt,
+  fmtLostShare,
   fmtShare,
   fmtUsd,
   StoredDataBanners,
@@ -91,7 +92,7 @@ function KeywordTable({
                 <td className={TDR}>{fmtConv(r.conversions)}</td>
                 <td className={TDR}>{fmtCostPerConv(r.cost, r.conversions)}</td>
                 {showShare && <td className={TDR}>{fmtShare(s?.impressionShare ?? null)}</td>}
-                {showShare && <td className={TDR}>{fmtShare(s?.rankLost ?? null)}</td>}
+                {showShare && <td className={TDR}>{fmtLostShare(s?.rankLost ?? null)}</td>}
                 {showShare && <td className={TDR}>{fmtShare(s?.topShare ?? null)}</td>}
                 {showShare && <td className={TDR}>{fmtShare(s?.absoluteTopShare ?? null)}</td>}
               </tr>
@@ -217,8 +218,8 @@ export default async function KeywordsPage({
                     <td className={`${TD} font-medium`}>{c.campaignName}</td>
                     <td className={TDR}>{fmtInt(c.impressions)}</td>
                     <td className={TDR}>{fmtShare(c.impressionShare)}</td>
-                    <td className={TDR}>{fmtShare(c.rankLost)}</td>
-                    <td className={TDR}>{fmtShare(c.budgetLost)}</td>
+                    <td className={TDR}>{fmtLostShare(c.rankLost)}</td>
+                    <td className={TDR}>{fmtLostShare(c.budgetLost)}</td>
                     <td className={TDR}>{fmtShare(c.topShare)}</td>
                     <td className={TDR}>{fmtShare(c.absoluteTopShare)}</td>
                   </tr>

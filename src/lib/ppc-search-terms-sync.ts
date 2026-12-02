@@ -188,11 +188,23 @@ export async function syncSearchTermsForClient(
       pullSearchTermDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate),
       pullSearchCampaignDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate),
     ]);
-    const keywordRows = mergeKeywordRows(keywordRaw);
-    const searchTermRows = mergeSearchTermRows(searchTermRaw);
+    // Search campaigns only, all three: the campaign pull is filtered to
+    // SEARCH, but keyword_view also carries Display keywords and
+    // search_term_view can carry Shopping terms. Left in, they'd make the
+    // keyword / listed-term totals exceed the campaign total and the gap rows
+    // go negative. A Search campaign with terms or keywords always has
+    // campaign rows in the same window, so its id is in this set.
+    const searchCampaignIds = new Set(campaignRaw.map((r) => r.campaignId));
+    const keywordRows = mergeKeywordRows(keywordRaw.filter((r) => searchCampaignIds.has(r.campaignId)));
+    const searchTermRows = mergeSearchTermRows(searchTermRaw.filter((r) => searchCampaignIds.has(r.campaignId)));
     const campaignRows = mergeCampaignRows(campaignRaw);
 
     await db.transaction(async (tx) => {
+      // One run per client at a time (cron vs a "Sync" click, or two people
+      // syncing the same client): without it the second run's delete can't
+      // see the first's uncommitted rows and its insert fails on the unique
+      // keys. Held until this transaction ends.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ppc-search-terms:${ppcClientId}`}))`);
       await tx
         .delete(ppcKeywordsDaily)
         .where(

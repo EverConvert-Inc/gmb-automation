@@ -12,7 +12,7 @@ import {
   type AdsDashboardWindow,
   type WindowCoverage,
 } from "@/lib/ads-dashboard-compare";
-import { formatImpressionShare } from "@/lib/ads-impression-share";
+import { formatImpressionShare, formatLostImpressionShare } from "@/lib/ads-impression-share";
 import { cn } from "@/lib/utils";
 
 // Shared presentation for the three per-client Ads Dashboard reports.
@@ -42,6 +42,8 @@ export function fmtDay(iso: string): string {
 
 // Impression share, with Google's 0.0999 floor shown as "<10%".
 export const fmtShare = formatImpressionShare;
+// Lost-to-rank / lost-to-budget: no floor, capped at ">90%".
+export const fmtLostShare = formatLostImpressionShare;
 
 // Percent change against the comparison window. `invert` marks metrics
 // where up is bad (cost, cost per conversion). `comparable={false}` means one

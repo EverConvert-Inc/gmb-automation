@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { isIsoDate } from "@/lib/ads-dashboard-compare";
 import { getAdsDashboardClient } from "@/lib/queries-ads-dashboard";
 import { syncSearchTermsForClient } from "@/lib/ppc-search-terms-sync";
+import { yesterdayIsoEastern } from "@/lib/date-utils";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "dates must be YYYY-MM-DD");
+const IsoDate = z.string().refine(isIsoDate, "dates must be real YYYY-MM-DD dates");
 const Body = z.object({
   ranges: z.array(z.object({ from: IsoDate, to: IsoDate })).min(1).max(2),
 });
@@ -19,6 +23,7 @@ const Body = z.object({
 // middleware gate.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (!UUID.test(id)) return NextResponse.json({ error: "invalid client id" }, { status: 400 });
   let parsed;
   try {
     parsed = Body.parse(await req.json());
@@ -28,6 +33,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       { status: 400 },
     );
   }
+  // Never past yesterday (Eastern): the sync stamps every date it covers as
+  // fully synced, so syncing today would store a partial day as complete.
+  // A range that is all today or later has nothing to sync yet.
+  const yesterday = yesterdayIsoEastern();
+  const ranges = parsed.ranges
+    .map((r) => ({ from: r.from, to: r.to > yesterday ? yesterday : r.to }))
+    .filter((r) => r.from <= r.to);
+  if (ranges.length === 0) {
+    return NextResponse.json({ error: "Nothing to sync yet — today's data is pulled tomorrow morning." }, { status: 400 });
+  }
   if (!(await getAdsDashboardClient(id))) {
     return NextResponse.json({ error: "client not found" }, { status: 404 });
   }
@@ -35,7 +50,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const results: Array<{ from: string; to: string; keywordRows: number; searchTermRows: number; campaignRows: number }> = [];
   try {
     // One range at a time: both write the same tables for the same client.
-    for (const r of parsed.ranges) {
+    for (const r of ranges) {
       const res = await syncSearchTermsForClient(id, {
         fromDate: r.from,
         toDate: r.to,

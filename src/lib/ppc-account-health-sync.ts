@@ -93,6 +93,28 @@ export async function syncAccountHealthForClient(
     const partErrors = { ...pull.errors };
     if (!audit.ok) partErrors.conversions = audit.error;
 
+    // Keep ppc_campaigns.status current. The PPC sync only rewrites it when a
+    // campaign returns a metrics row, and Google returns none for a day with
+    // no impressions — so a paused or removed campaign could keep a stale
+    // status forever (the Overview's status filter reads it). This pull
+    // already reads every campaign's current status. Best effort.
+    const statuses = pull.budgetCampaigns.filter((c) => c.campaignId && c.status);
+    if (statuses.length > 0) {
+      try {
+        await db.execute(sql`
+          UPDATE ppc_campaigns AS pc SET status = v.status
+          FROM (VALUES ${sql.join(
+            statuses.map((c) => sql`(${c.campaignId}, ${c.status})`),
+            sql`, `,
+          )}) AS v(gid, status)
+          WHERE pc.ppc_client_id = ${ppcClientId}
+            AND pc.google_ads_campaign_id = v.gid
+            AND pc.status IS DISTINCT FROM v.status`);
+      } catch (err) {
+        partErrors.campaignStatus = stringifyError(err);
+      }
+    }
+
     // Optional parts are written only when they succeeded, so the update
     // branch below keeps an earlier good value for a part that failed now.
     const optional: Partial<typeof ppcAccountHealthDaily.$inferInsert> = {};
