@@ -19,6 +19,12 @@ import {
 } from "@/lib/ads-standards";
 import { enumLabel } from "@/lib/google-ads-format";
 import { cn } from "@/lib/utils";
+import { fetchJson } from "@/lib/fetch-json";
+import {
+  suggestionToExpected,
+  type SuggestedRule,
+  type SuggestedStandard,
+} from "@/lib/ads-standards-suggest";
 
 // Standards editor (/ads/standards). A standard reads as "<campaign type>
 // campaigns must have: …": pick the type, then set each setting to "Don't
@@ -121,7 +127,7 @@ function SettingRow({
           })}
         </div>
       ) : (
-        <div className="w-full sm:w-64">
+        <div className="w-full sm:w-80">
           <AdminSelect
             aria-label={label}
             value={value}
@@ -164,19 +170,29 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 function Editor({
   standard,
+  initial,
   others,
   onDone,
 }: {
   standard: Standard | null;
+  // Starting values for a new standard (from a suggestion).
+  initial?: { channelType: string; campaignExpected: Expected };
   others: Standard[];
   onDone: () => void;
 }) {
   const router = useRouter();
-  const [channelType, setChannelType] = useState(standard ? (standard.match.channelType ?? "") : "SEARCH");
+  const [channelType, setChannelType] = useState(
+    standard ? (standard.match.channelType ?? "") : (initial?.channelType ?? "SEARCH"),
+  );
   const [nameContains, setNameContains] = useState(standard?.match.nameContains ?? "");
   const [showException, setShowException] = useState(Boolean(standard?.match.nameContains));
   const [campaign, setCampaign] = useState<Record<string, string>>(() =>
-    Object.fromEntries(CAMPAIGN_FIELDS.map((f) => [f.key, toSelectValue(standard?.campaignExpected[f.key])])),
+    Object.fromEntries(
+      CAMPAIGN_FIELDS.map((f) => [
+        f.key,
+        toSelectValue((standard?.campaignExpected ?? initial?.campaignExpected)?.[f.key]),
+      ]),
+    ),
   );
   const [adGroup, setAdGroup] = useState<Record<string, string>>(() =>
     Object.fromEntries(AD_GROUP_FIELDS.map((f) => [f.key, toSelectValue(standard?.adGroupExpected[f.key])])),
@@ -390,9 +406,156 @@ function Editor({
   );
 }
 
+type SuggestState =
+  | { state: "idle" }
+  | { state: "loading" }
+  | { state: "error"; error: string }
+  | {
+      state: "done";
+      suggestions: SuggestedStandard[];
+      accountsRead: number;
+      failed: Array<{ accountName: string; error: string }>;
+    };
+
+function SuggestedRuleRow({ r }: { r: SuggestedRule }) {
+  const [open, setOpen] = useState(false);
+  const differ = r.outliers.length;
+  return (
+    <li className="py-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <span className="text-sm">
+          {r.label}: <span className="font-medium">{r.valueLabel}</span>
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {r.agree} of {r.readable} campaigns
+          {differ > 0 && (
+            <>
+              {" · "}
+              <button type="button" onClick={() => setOpen((o) => !o)} className="underline hover:text-foreground">
+                {differ} differ{open ? " ▴" : " ▾"}
+              </button>
+            </>
+          )}
+        </span>
+      </div>
+      {open && (
+        <ul className="mt-1 space-y-0.5 pl-3 text-xs text-muted-foreground">
+          {r.outliers.map((o, i) => (
+            <li key={i}>
+              {o.accountName} — {o.campaignName}: <span className="text-foreground">{o.valueLabel}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function Suggestions({
+  state,
+  standards,
+  onUse,
+  onEditExisting,
+  onClose,
+}: {
+  state: SuggestState;
+  standards: Standard[];
+  onUse: (s: SuggestedStandard) => void;
+  onEditExisting: (id: string) => void;
+  onClose: () => void;
+}) {
+  if (state.state === "idle") return null;
+  if (state.state === "loading") {
+    return (
+      <Card>
+        <CardContent className="p-4 text-sm text-muted-foreground">
+          Reading every account&apos;s campaign settings from Google Ads — this takes up to a minute…
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state.state === "error") {
+    return <p className="text-sm text-red-700 dark:text-red-400">Couldn&apos;t build suggestions: {state.error}</p>;
+  }
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="font-medium">Suggested from your running campaigns</div>
+            <p className="text-xs text-muted-foreground">
+              Settings at least 75% of a type&apos;s running campaigns share, across {state.accountsRead} account
+              {state.accountsRead === 1 ? "" : "s"}. The campaigns that differ are what the Audit would flag. Nothing is
+              saved until you save it in the editor.
+            </p>
+            {state.failed.length > 0 && (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                Couldn&apos;t read {state.failed.length} account{state.failed.length === 1 ? "" : "s"}:{" "}
+                {state.failed.map((f) => f.accountName).join(", ")}
+              </p>
+            )}
+          </div>
+          <button type="button" onClick={onClose} className={btn}>
+            Close
+          </button>
+        </div>
+        {state.suggestions.length === 0 && (
+          <p className="text-sm text-muted-foreground">No campaign type has enough running campaigns agreeing on a setting.</p>
+        )}
+        {state.suggestions.map((s) => {
+          const existing = s.existingStandardId ? standards.find((x) => x.id === s.existingStandardId) : null;
+          return (
+            <div key={s.channelType} className="rounded-md border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-medium">{describeMatch({ channelType: s.channelType }, typeLabel)}</span>
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    {s.campaigns} running in {s.accounts} account{s.accounts === 1 ? "" : "s"}
+                  </span>
+                </div>
+                {existing ? (
+                  <button type="button" onClick={() => onEditExisting(existing.id)} className={btn}>
+                    You have rules for these — edit them
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => onUse(s)} className={btnPrimary}>
+                    Use these rules
+                  </button>
+                )}
+              </div>
+              <ul className="mt-2 divide-y">
+                {s.rules.map((r) => (
+                  <SuggestedRuleRow key={r.key} r={r} />
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function GoogleAdsStandardsManager({ standards }: { standards: Standard[] }) {
   const router = useRouter();
-  const [editing, setEditing] = useState<Standard | "new" | null>(null);
+  const [editing, setEditing] = useState<
+    Standard | "new" | { suggested: { channelType: string; campaignExpected: Expected } } | null
+  >(null);
+  const [suggest, setSuggest] = useState<SuggestState>({ state: "idle" });
+
+  async function loadSuggestions() {
+    setSuggest({ state: "loading" });
+    try {
+      const json = await fetchJson<{
+        suggestions: SuggestedStandard[];
+        accountsRead: number;
+        failed: Array<{ accountName: string; error: string }>;
+      }>("/api/ads/standards/suggest");
+      setSuggest({ state: "done", ...json });
+    } catch (e) {
+      setSuggest({ state: "error", error: e instanceof Error ? e.message : String(e) });
+    }
+  }
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -428,8 +591,14 @@ export function GoogleAdsStandardsManager({ standards }: { standards: Standard[]
   }
 
   if (editing) {
+    const isSuggested = typeof editing === "object" && "suggested" in editing;
     return (
-      <Editor standard={editing === "new" ? null : editing} others={standards} onDone={() => setEditing(null)} />
+      <Editor
+        standard={editing === "new" || isSuggested ? null : editing}
+        initial={isSuggested ? editing.suggested : undefined}
+        others={standards}
+        onDone={() => setEditing(null)}
+      />
     );
   }
 
@@ -445,12 +614,25 @@ export function GoogleAdsStandardsManager({ standards }: { standards: Standard[]
 
   return (
     <div className="space-y-3">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        <button onClick={() => void loadSuggestions()} disabled={suggest.state === "loading"} className={btn}>
+          {suggest.state === "loading" ? "Reading your campaigns…" : "Suggest rules from my campaigns"}
+        </button>
         <button onClick={() => setEditing("new")} className={btnPrimary}>
           Add rules
         </button>
       </div>
       {error && <p className="text-sm text-red-700 dark:text-red-400">{error}</p>}
+      <Suggestions
+        state={suggest}
+        standards={standards}
+        onUse={(s) => setEditing({ suggested: { channelType: s.channelType, campaignExpected: suggestionToExpected(s) } })}
+        onEditExisting={(id) => {
+          const existing = standards.find((x) => x.id === id);
+          if (existing) setEditing(existing);
+        }}
+        onClose={() => setSuggest({ state: "idle" })}
+      />
 
       {sorted.length === 0 ? (
         <Card>
