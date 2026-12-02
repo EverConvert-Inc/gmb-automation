@@ -3,6 +3,7 @@
 // are scored against the enforced ones. No I/O.
 
 import type { CampaignSettings } from "./queries-ads-dashboard";
+import { channelReachable } from "./ads-channel-priority";
 
 export type MatchRule = {
   channelType?: string; // e.g. "SEARCH", "PERFORMANCE_MAX" — empty = any
@@ -149,20 +150,21 @@ export const CAMPAIGN_FIELDS: EnforceableField[] = [
   {
     key: "networkSearchPartners",
     label: "Search partners",
-    hint: "Includes YouTube search results.",
+    hint: "Off if unchecked or capped at 0% in Channel prioritization. Includes YouTube search results.",
     group: "networks",
     type: "bool",
     boolLabels: ON_OFF,
-    actual: (c) => c.networks.searchPartners,
+    actual: (c) => (c.channels ? channelReachable(c.networks.searchPartners, c.channels.channels.partners) : c.networks.searchPartners),
     appliesTo: ["SEARCH"],
   },
   {
     key: "networkDisplay",
     label: "Display Network",
+    hint: "Off if unchecked or capped at 0% in Channel prioritization.",
     group: "networks",
     type: "bool",
     boolLabels: ON_OFF,
-    actual: (c) => c.networks.display,
+    actual: (c) => (c.channels ? channelReachable(c.networks.display, c.channels.channels.display) : c.networks.display),
     appliesTo: ["SEARCH"],
   },
   {

@@ -16,6 +16,8 @@ import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { daysInMonthOf, pacingRow, type PacingRow, type PacingStatus } from "./queries-google-ads-pacing";
 import type { PacingRead } from "./ads-account-health";
 import { effectiveBidding, type AdGroupHealth } from "./ads-standards";
+import { resolveChannels, type CampaignChannels } from "./ads-channel-priority";
+import { readAccountChannelSettings } from "./google-ads-channel-priority";
 
 // Read side of the Ads Dashboard (/ads). Search terms, keywords and Search
 // campaign totals come from the three ppc_*_daily tables written by
@@ -384,7 +386,7 @@ export async function getKeywordReport(
 
 type GaqlRow = Record<string, Record<string, unknown> | undefined>;
 
-async function liveCustomer(clientId: string) {
+async function liveCredentials(clientId: string): Promise<{ refreshToken: string; customerId: string }> {
   const client = await db.query.ppcClients.findFirst({ where: eq(ppcClients.id, clientId) });
   if (!client?.googleAdsOauthTokenId || !client.googleAdsCustomerId) {
     throw new Error("PPC client is not linked to Google Ads");
@@ -393,7 +395,12 @@ async function liveCustomer(clientId: string) {
     where: eq(oauthCredentials.id, client.googleAdsOauthTokenId),
   });
   if (!cred) throw new Error("OAuth credential row missing");
-  return getCustomer(decryptString(cred.refreshTokenEncrypted), client.googleAdsCustomerId);
+  return { refreshToken: decryptString(cred.refreshTokenEncrypted), customerId: client.googleAdsCustomerId };
+}
+
+async function liveCustomer(clientId: string) {
+  const { refreshToken, customerId } = await liveCredentials(clientId);
+  return getCustomer(refreshToken, customerId);
 }
 
 function enumName(name: string, raw: unknown): string {
@@ -1113,7 +1120,11 @@ export type CampaignSettings = {
   finalUrlSuffix: string;
   finalUrlSuffixSource: "campaign" | "account" | null;
   locationTargeting: string; // positive_geo_target_type: PRESENCE / PRESENCE_OR_INTEREST
-  networks: { searchPartners: boolean; display: boolean };
+  networks: { searchPartners: boolean; display: boolean }; // the Networks checkboxes
+  // Channel prioritization (v26 read): priority and budget cap per channel,
+  // from the campaign's budget, the account default, or Google's default.
+  // Null when it couldn't be read (see channelsError).
+  channels: CampaignChannels | null;
   // AI Max for Search and its two campaign-level features. null = couldn't
   // be read (the extra query failed), so those checks go to "needs review".
   aiMax: boolean | null;
@@ -1124,6 +1135,7 @@ export type CampaignSettings = {
 export type AccountCampaignSettings = {
   campaigns: CampaignSettings[];
   aiMaxError: string | null; // why the AI Max fields couldn't be read, if they couldn't
+  channelsError: string | null; // why Channel prioritization couldn't be read, if it couldn't
 };
 
 function effectiveTracking(own: unknown, account: string): { value: string; source: "campaign" | "account" | null } {
@@ -1134,7 +1146,16 @@ function effectiveTracking(own: unknown, account: string): { value: string; sour
 }
 
 export async function getAccountCampaignSettings(clientId: string): Promise<AccountCampaignSettings> {
-  const customer = await liveCustomer(clientId);
+  const creds = await liveCredentials(clientId);
+  const customer = getCustomer(creds.refreshToken, creds.customerId);
+
+  // Channel prioritization is v26-only and may not be enabled for every
+  // account (Google can return CUSTOMER_NOT_ALLOWLISTED). Separate and
+  // non-fatal, like the AI Max read.
+  const channelsQuery = readAccountChannelSettings(creds.refreshToken, creds.customerId).then(
+    (data) => ({ data, error: null as string | null }),
+    (err: unknown) => ({ data: null, error: stringifyError(err) }),
+  );
 
   // The AI Max fields are recent (AI Max went GA in the API in late 2025), so
   // they're pulled separately: if Google rejects them the rest of the audit
@@ -1147,7 +1168,7 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
     (err: unknown) => ({ rows: [] as GaqlRow[], error: stringifyError(err) }),
   );
 
-  const [rows, accountRows, aiMax] = await Promise.all([
+  const [rows, accountRows, aiMax, channelRead] = await Promise.all([
     customer.query(`
       SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
              campaign.bidding_strategy_type, campaign.bidding_strategy,
@@ -1156,12 +1177,14 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
              campaign.tracking_url_template, campaign.final_url_suffix,
              campaign.geo_target_type_setting.positive_geo_target_type,
              campaign.network_settings.target_search_network, campaign.network_settings.target_content_network,
-             campaign_budget.amount_micros, campaign_budget.period, campaign_budget.explicitly_shared
+             campaign_budget.id, campaign_budget.amount_micros, campaign_budget.period,
+             campaign_budget.explicitly_shared
       FROM campaign
       WHERE campaign.status != 'REMOVED'
       ORDER BY campaign.name`) as Promise<GaqlRow[]>,
     customer.query(`SELECT customer.tracking_url_template, customer.final_url_suffix FROM customer`) as Promise<GaqlRow[]>,
     aiMaxQuery,
+    channelsQuery,
   ]);
 
   const acct = accountRows[0]?.customer ?? {};
@@ -1228,13 +1251,16 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
         display: Boolean(ns.target_content_network ?? false),
       },
       // A Search campaign missing from a successful AI Max pull reads as off.
+      channels: channelRead.data
+        ? resolveChannels(channelRead.data.byBudgetId.get(String(b.id ?? "")), channelRead.data.account, type)
+        : null,
       aiMax: ai ? ai.aiMax : aiMax.error || type !== "SEARCH" ? null : false,
       textCustomization: ai ? ai.text : aiMax.error || type !== "SEARCH" ? null : false,
       finalUrlExpansion: ai ? ai.urlExpansion : aiMax.error || type !== "SEARCH" ? null : false,
     };
   });
 
-  return { campaigns, aiMaxError: aiMax.error };
+  return { campaigns, aiMaxError: aiMax.error, channelsError: channelRead.error };
 }
 
 // Every enabled ad group in the account's non-removed Search campaigns, with

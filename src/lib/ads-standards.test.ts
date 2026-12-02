@@ -32,6 +32,7 @@ function campaign(over: Partial<CampaignSettings> = {}): CampaignSettings {
     aiMax: false,
     textCustomization: false,
     finalUrlExpansion: false,
+    channels: null,
     ...over,
   };
 }

@@ -23,6 +23,7 @@ function c(over: Partial<SuggestedCampaign> = {}): SuggestedCampaign {
     aiMax: false,
     textCustomization: false,
     finalUrlExpansion: false,
+    channels: null,
     ...over,
   };
 }

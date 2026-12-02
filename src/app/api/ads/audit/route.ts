@@ -24,7 +24,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "clientId is required" }, { status: 400 });
   }
   try {
-    const [{ campaigns, aiMaxError }, saved] = await Promise.all([getAccountCampaignSettings(clientId), getStandards()]);
+    const [{ campaigns, aiMaxError, channelsError }, saved] = await Promise.all([getAccountCampaignSettings(clientId), getStandards()]);
     // Named the way the Standards page shows them ("Search campaigns"), not by
     // whatever name an older standard was saved with.
     const standards = saved.map((s) => ({ ...s, name: describeMatch(s.match, enumLabel) }));
@@ -38,7 +38,7 @@ export async function GET(req: Request) {
       }
     }
     const { verdicts, summary } = evaluateCompliance(campaigns, standards, adGroups);
-    return NextResponse.json({ campaigns, verdicts, summary, adGroupError, aiMaxError });
+    return NextResponse.json({ campaigns, verdicts, summary, adGroupError, aiMaxError, channelsError });
   } catch (err) {
     return NextResponse.json({ error: stringifyError(err) }, { status: 500 });
   }

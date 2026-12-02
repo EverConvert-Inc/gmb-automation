@@ -13,7 +13,7 @@ export type GoogleAdsEnv = {
   loginCustomerId?: string;
 };
 
-function loadEnv(): GoogleAdsEnv {
+export function loadEnv(): GoogleAdsEnv {
   const developerToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   // Reuse the existing Google OAuth client if a dedicated one isn't set —
   // most installs run a single OAuth client per Google Cloud project and
@@ -46,7 +46,7 @@ function newApi(env = loadEnv()): GoogleAdsApi {
 
 // Strip dashes from customer ids (Google sometimes returns them as
 // "123-456-7890") because the API client expects bare digits.
-function normalizeCustomerId(id: string): string {
+export function normalizeCustomerId(id: string): string {
   return id.replace(/-/g, "");
 }
 

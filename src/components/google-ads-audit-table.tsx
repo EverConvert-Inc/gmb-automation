@@ -2,6 +2,7 @@
 
 import { Fragment, useRef, useState } from "react";
 import { fetchJson } from "@/lib/fetch-json";
+import { channelReachable, describeChannel } from "@/lib/ads-channel-priority";
 import Link from "next/link";
 import { ChevronRight, Search } from "lucide-react";
 import { AdminSelect } from "@/components/leads/admin-select";
@@ -22,13 +23,28 @@ function fmtValue(v: string | boolean, key?: string): string {
   return f?.options?.find((o) => o.value === v)?.label ?? enumLabel(v);
 }
 
-function NetworkPills({ n }: { n: CampaignSettings["networks"] }) {
+// What actually reaches each channel: its Networks checkbox AND not capped
+// at 0% in Channel prioritization. The tooltip shows both, with where the
+// channel settings come from.
+function NetworkPills({ c }: { c: CampaignSettings }) {
+  const ch = c.channels?.channels;
   const items: [string, boolean][] = [
-    ["Partners", n.searchPartners],
-    ["Display", n.display],
+    ["Partners", channelReachable(c.networks.searchPartners, ch?.partners)],
+    ["Display", channelReachable(c.networks.display, ch?.display)],
   ];
+  const source = c.channels
+    ? { budget: "this campaign's budget", account: "account default", default: "Google default — nothing saved" }[c.channels.source]
+    : null;
+  const title = [
+    `Search partners: checkbox ${c.networks.searchPartners ? "on" : "off"}${ch ? ` · ${describeChannel(ch.partners)}` : ""}`,
+    `Display Network: checkbox ${c.networks.display ? "on" : "off"}${ch ? ` · ${describeChannel(ch.display)}` : ""}`,
+    ch ? `Google Search: ${describeChannel(ch.search)}` : "Channel prioritization not read",
+    source ? `Channel settings from: ${source}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
-    <span className="inline-flex flex-wrap gap-1">
+    <span className="inline-flex flex-wrap gap-1" title={title}>
       {items.map(([label, on]) => (
         <span
           key={label}
@@ -131,6 +147,7 @@ type Breakdown =
       summary: ComplianceSummary;
       adGroupError: string | null;
       aiMaxError: string | null;
+      channelsError: string | null;
     };
 
 export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string; name: string }> }) {
@@ -155,6 +172,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         summary?: ComplianceSummary;
         adGroupError?: string | null;
         aiMaxError?: string | null;
+        channelsError?: string | null;
         error?: string;
       }>(`/api/ads/audit?clientId=${encodeURIComponent(id)}`);
       setData((p) => ({
@@ -166,6 +184,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
           summary: json.summary ?? EMPTY_SUMMARY,
           adGroupError: json.adGroupError ?? null,
           aiMaxError: json.aiMaxError ?? null,
+          channelsError: json.channelsError ?? null,
         },
       }));
     } catch (e) {
@@ -322,6 +341,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                 {isOpen && d?.state === "done" && d.adGroupError && (
                   <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">Ad-group checks couldn&apos;t run for this account: {d.adGroupError}</td></tr>
                 )}
+                {isOpen && d?.state === "done" && d.channelsError && (
+                  <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">Channel prioritization couldn&apos;t be read for this account (Networks shows the checkboxes only): {d.channelsError}</td></tr>
+                )}
                 {isOpen && d?.state === "done" && d.aiMaxError && (
                   <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">AI Max settings couldn&apos;t be read for this account: {d.aiMaxError}</td></tr>
                 )}
@@ -367,7 +389,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                             {c.budgetShared && <span className="ml-1 text-[10px] text-muted-foreground">shared</span>}
                           </td>
                           <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{locationLabel(c.locationTargeting)}</td>
-                          <td className={TD}>{c.type === "SEARCH" ? <NetworkPills n={c.networks} /> : <span className="text-muted-foreground">—</span>}</td>
+                          <td className={TD}>{c.type === "SEARCH" ? <NetworkPills c={c} /> : <span className="text-muted-foreground">—</span>}</td>
                           <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{aiMaxLabel(c)}</td>
                           <td className={cn(TD, "text-muted-foreground")}>{c.type === "SEARCH" || c.type === "DISPLAY" ? enumLabel(c.adServing) : "—"}</td>
                           <td
