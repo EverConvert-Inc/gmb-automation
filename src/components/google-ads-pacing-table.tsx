@@ -269,7 +269,7 @@ export function GoogleAdsPacingTable({
                     className={cn(expandable && "cursor-pointer hover:bg-muted/40")}
                     onClick={expandable ? () => void toggle(r) : undefined}
                   >
-                    <td className={cn(TD, "pl-4 font-medium")}>
+                    <td className={cn(TD, "min-w-[12rem] pl-4 font-medium")}>
                       <span className="inline-flex items-center gap-1.5">
                         <ChevronRight
                           className={cn(
@@ -314,7 +314,7 @@ export function GoogleAdsPacingTable({
                       g.shared ? (
                         <Fragment key={g.budgetId}>
                           <tr className="bg-muted/10">
-                            <td className={cn(TD, "pl-10")}>
+                            <td className={cn(TD, "min-w-[15rem] pl-10")}>
                               <span className="font-medium">Shared budget{g.budgetName ? `: ${g.budgetName}` : ""}</span>
                               <span className="ml-2 text-[10px] uppercase tracking-wide text-muted-foreground">
                                 {g.campaigns.length} campaigns
@@ -337,7 +337,7 @@ export function GoogleAdsPacingTable({
                         </Fragment>
                       ) : (
                         <tr key={g.budgetId} className="bg-muted/10">
-                          <td className={cn(TD, "pl-10")}>
+                          <td className={cn(TD, "min-w-[15rem] pl-10")}>
                             <CampaignName c={g.campaigns[0]} />
                           </td>
                           <PacingCells p={g} status={g.status} />

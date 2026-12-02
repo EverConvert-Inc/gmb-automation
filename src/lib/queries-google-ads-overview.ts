@@ -2,6 +2,7 @@ import { and, asc, eq, gte, lte, min, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import { ppcAdsDaily, ppcCampaigns, ppcClients } from "./db/schema";
 import { eachIsoDate } from "./ads-dashboard-compare";
+import { statusRank } from "./google-ads-format";
 
 // Read side of the Google Ads Overview (/ads/overview): account-wide KPIs,
 // a daily cost + cost-per-conversion series, and a per-campaign table — all
@@ -228,7 +229,7 @@ export async function getGoogleAdsOverview(opts: {
         costPerConv: ratio(cost, conversions),
       };
     })
-    .sort((a, b) => b.cost - a.cost);
+    .sort((a, b) => statusRank(a.status) - statusRank(b.status) || b.cost - a.cost);
 
   const campaigns =
     status === "all"

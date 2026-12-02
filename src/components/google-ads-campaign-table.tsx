@@ -271,7 +271,7 @@ export function GoogleAdsCampaignTable({
               <Fragment key={c.campaignId}>
                 <tr className="cursor-pointer hover:bg-muted/40" onClick={() => toggleCampaign(c)}>
                   <td className={cn(TD, "pl-4 text-muted-foreground")}>{c.accountName}</td>
-                  <td className={TD}>
+                  <td className={cn(TD, "min-w-[15rem]")}>
                     <span className="inline-flex items-center gap-1.5">
                       <ChevronRight
                         className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}

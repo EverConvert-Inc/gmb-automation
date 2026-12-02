@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/form";
 import { cn } from "@/lib/utils";
 import type { CampaignSettings } from "@/lib/queries-ads-dashboard";
 import { CAMPAIGN_FIELDS, type CampaignVerdict, type ComplianceSummary, type FieldUnverified, type Verdict } from "@/lib/ads-standards";
-import { enumLabel, money0 } from "@/lib/google-ads-format";
+import { enumLabel, money0, statusRank } from "@/lib/google-ads-format";
 
 const TH = "px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
 const TD = "px-3 py-2";
@@ -96,7 +96,6 @@ const SORTS = [
 ] as const;
 type SortKey = (typeof SORTS)[number]["value"];
 
-const STATUS_RANK: Record<string, number> = { ENABLED: 0, PAUSED: 1 };
 const VERDICT_RANK: Record<string, number> = { error: 0, review: 1, passed: 2, unmatched: 3 };
 
 function sortCampaigns(
@@ -104,7 +103,7 @@ function sortCampaigns(
   verdicts: Map<string, CampaignVerdict> | null,
   sort: SortKey,
 ): CampaignSettings[] {
-  const status = (c: CampaignSettings) => STATUS_RANK[c.status] ?? 2;
+  const status = (c: CampaignSettings) => statusRank(c.status);
   const verdict = (c: CampaignSettings) => VERDICT_RANK[verdicts?.get(c.campaignId)?.verdict ?? "unmatched"] ?? 3;
   const byName = (a: CampaignSettings, b: CampaignSettings) => a.name.localeCompare(b.name);
   return [...list].sort((a, b) => {

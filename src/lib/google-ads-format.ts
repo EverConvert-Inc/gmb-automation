@@ -37,3 +37,10 @@ export function enumLabel(t: string | null): string {
     t.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
   );
 }
+
+// Every list of campaigns / ad groups / ads in the Google Ads section puts
+// running things first: Enabled, then Paused, then anything else (Removed,
+// unknown). Use as the first sort key, then the list's own order.
+export function statusRank(status: string | null | undefined): number {
+  return status === "ENABLED" ? 0 : status === "PAUSED" ? 1 : 2;
+}

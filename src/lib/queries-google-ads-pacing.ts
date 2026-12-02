@@ -213,7 +213,8 @@ export async function getPacingOverview(through: string): Promise<PacingOverview
     });
   });
 
-  rows.sort((a, b) => b.spend - a.spend);
+  // Accounts with current data first, then by spend.
+  rows.sort((a, b) => Number(a.status === "stale") - Number(b.status === "stale") || b.spend - a.spend);
   return { monthStart: w.monthStart, through, daysInMonth, daysElapsed: w.daysElapsed, rows, totals: pacingTotals(rows) };
 }
 

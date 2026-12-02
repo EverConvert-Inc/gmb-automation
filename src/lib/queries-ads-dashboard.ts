@@ -16,6 +16,7 @@ import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { daysInMonthOf, pacingRow, type PacingRow, type PacingStatus } from "./queries-google-ads-pacing";
 import type { PacingRead } from "./ads-account-health";
 import { effectiveBidding, type AdGroupHealth } from "./ads-standards";
+import { statusRank } from "./google-ads-format";
 import { resolveChannels, type CampaignChannels } from "./ads-channel-priority";
 import { readAccountChannelSettings } from "./google-ads-channel-priority";
 
@@ -736,7 +737,7 @@ export async function getCampaignBreakdown(
     const clicks = num(m.clicks);
     const impressions = num(m.impressions);
     const conversions = num(m.conversions);
-    const ads = (adsByGroup.get(id) ?? []).sort((a, b) => b.cost - a.cost);
+    const ads = (adsByGroup.get(id) ?? []).sort((a, b) => statusRank(a.status) - statusRank(b.status) || b.cost - a.cost);
     return {
       id,
       name: String(ag.name ?? ""),
@@ -753,7 +754,7 @@ export async function getCampaignBreakdown(
     };
   });
 
-  return groups.sort((a, b) => b.cost - a.cost);
+  return groups.sort((a, b) => statusRank(a.status) - statusRank(b.status) || b.cost - a.cost);
 }
 
 // ---- Overview: live Performance Max asset-group + asset breakdown ---------
@@ -934,7 +935,10 @@ export async function getPmaxCampaignBreakdown(
     };
   });
 
-  return { groups: groups.sort((a, b) => b.cost - a.cost), assetsError };
+  return {
+    groups: groups.sort((a, b) => statusRank(a.status) - statusRank(b.status) || b.cost - a.cost),
+    assetsError,
+  };
 }
 
 // ---- Pacing: live per-campaign budget vs spend for one account -----------
@@ -1086,10 +1090,11 @@ export async function getCampaignPacing(
       shared: g.campaigns.length > 1,
       period: g.period,
       status: g.active ? row.status : "inactive",
-      campaigns: g.campaigns.sort((a, b) => b.spend - a.spend),
+      campaigns: g.campaigns.sort((a, b) => statusRank(a.status) - statusRank(b.status) || b.spend - a.spend),
     };
   });
-  return out.sort((a, b) => b.spend - a.spend);
+  // Budgets with a campaign that can serve first, then by spend.
+  return out.sort((a, b) => Number(a.status === "inactive") - Number(b.status === "inactive") || b.spend - a.spend);
 }
 
 // ---- Audit: live campaign settings for one account -----------------------
