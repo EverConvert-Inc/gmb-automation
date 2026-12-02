@@ -101,6 +101,16 @@ function locationLabel(v: string): string {
   return v ? enumLabel(v) : "—";
 }
 
+function trackingTitle(c: CampaignSettings): string {
+  const template = c.trackingSource
+    ? `Tracking template (${c.trackingSource}): ${c.trackingTemplate}`
+    : "No tracking template at campaign or account level";
+  const suffix = c.finalUrlSuffixSource
+    ? `Final URL suffix (${c.finalUrlSuffixSource}): ${c.finalUrlSuffix}`
+    : "No final URL suffix at campaign or account level";
+  return `${template}\n${suffix}\nAd group, ad and keyword overrides aren't read.`;
+}
+
 function aiMaxLabel(c: CampaignSettings): string {
   if (c.type !== "SEARCH" || c.aiMax === null) return "—";
   if (!c.aiMax) return "Off";
@@ -360,7 +370,21 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           <td className={TD}>{c.type === "SEARCH" ? <NetworkPills n={c.networks} /> : <span className="text-muted-foreground">—</span>}</td>
                           <td className={cn(TD, "whitespace-nowrap text-muted-foreground")}>{aiMaxLabel(c)}</td>
                           <td className={cn(TD, "text-muted-foreground")}>{c.type === "SEARCH" || c.type === "DISPLAY" ? enumLabel(c.adServing) : "—"}</td>
-                          <td className={cn(TD, "whitespace-nowrap pr-4 text-muted-foreground")}>{c.trackingSource ? `Set (${c.trackingSource})` : "Not set"}</td>
+                          <td
+                            className={cn(TD, "whitespace-nowrap pr-4 text-muted-foreground")}
+                            title={trackingTitle(c)}
+                          >
+                            {c.trackingSource ? `Set (${c.trackingSource})` : "Not set"}
+                            {/* The suffix value is per campaign (e.g. loc=fayetteville), so it's
+                                shown, not judged — a copied-over value from another campaign is
+                                only visible by reading it. */}
+                            {c.finalUrlSuffix && (
+                              <div className="max-w-[14rem] truncate text-[10px]">
+                                suffix: {c.finalUrlSuffix}
+                                {c.finalUrlSuffixSource === "account" && " (account)"}
+                              </div>
+                            )}
+                          </td>
                         </tr>
                         {showDetails && v && (
                           <tr className={v.verdict === "error" ? "bg-red-500/[0.03]" : "bg-amber-500/[0.03]"}>
