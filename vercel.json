@@ -61,10 +61,6 @@
       "schedule": "5 0 * * *"
     },
     {
-      "path": "/api/cron/lsa-lead-rating",
-      "schedule": "*/10 * * * *"
-    },
-    {
       "path": "/api/cron/lead-sync?scope=mapped&texts=1",
       "schedule": "30 8 * * *"
     }
