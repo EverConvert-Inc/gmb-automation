@@ -4,57 +4,170 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { AdminSelect } from "@/components/leads/admin-select";
-import { CAMPAIGN_FIELDS, type Expected, type Standard } from "@/lib/ads-standards";
+import { Input } from "@/components/ui/form";
+import {
+  AD_GROUP_FIELDS,
+  AD_GROUP_FIELD_TYPES,
+  CAMPAIGN_FIELDS,
+  CAMPAIGN_TYPES,
+  describeMatch,
+  type EnforceableField,
+  type Expected,
+  type MatchRule,
+  type Standard,
+} from "@/lib/ads-standards";
 import { enumLabel } from "@/lib/google-ads-format";
 import { cn } from "@/lib/utils";
 
-const CHANNELS = ["SEARCH", "PERFORMANCE_MAX", "DISPLAY", "VIDEO", "SHOPPING", "DEMAND_GEN"];
+// Standards editor (/ads/standards). A standard reads as "<campaign type>
+// campaigns must have: …": pick the type, then set each setting to "Don't
+// check" or the value it must be. The name is derived from what it applies
+// to; a "name contains" match is offered only as an exception (e.g. Brand
+// campaigns), and the more specific standard wins in the Audit.
 
-type EnforcedState = Record<string, { on: boolean; value: string | boolean }>;
-
-function initEnforced(expected: Expected): EnforcedState {
-  const s: EnforcedState = {};
-  for (const f of CAMPAIGN_FIELDS) {
-    const present = Object.prototype.hasOwnProperty.call(expected, f.key);
-    s[f.key] = {
-      on: present,
-      value: present ? expected[f.key] : f.type === "bool" ? true : (f.options?.[0]?.value ?? ""),
-    };
-  }
-  return s;
-}
-
-function toExpected(state: EnforcedState): Expected {
-  const e: Expected = {};
-  for (const [key, v] of Object.entries(state)) if (v.on) e[key] = v.value;
-  return e;
-}
-
-const btn = "rounded-md border px-3 py-1.5 text-sm font-medium";
+const btn = "rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted/50 disabled:opacity-50";
 const btnPrimary = "rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-brand-foreground disabled:opacity-50";
 
-function Editor({ standard, onDone }: { standard: Standard | null; onDone: () => void }) {
+const NOT_CHECKED = "";
+const typeLabel = (t: string) => enumLabel(t);
+
+// Select value <-> stored expected value. Booleans travel as "true"/"false".
+function toSelectValue(v: string | boolean | undefined): string {
+  return v === undefined ? NOT_CHECKED : String(v);
+}
+
+function campaignFieldValue(f: EnforceableField, raw: string): string | boolean {
+  return f.type === "bool" ? raw === "true" : raw;
+}
+
+function valueLabel(f: EnforceableField, v: string | boolean): string {
+  if (typeof v === "boolean") return v ? (f.boolLabels?.[0] ?? "Yes") : (f.boolLabels?.[1] ?? "No");
+  return f.options?.find((o) => o.value === v)?.label ?? enumLabel(v);
+}
+
+function appliesTo(f: EnforceableField, type: string): boolean {
+  return !type || !f.notApplicableTo?.includes(type);
+}
+
+// Plain-language list of what a standard checks, for its card.
+function ruleSummary(s: Standard): string[] {
+  const out: string[] = [];
+  for (const f of CAMPAIGN_FIELDS) {
+    const v = s.campaignExpected[f.key];
+    if (v !== undefined) out.push(`${f.label}: ${valueLabel(f, v)}`);
+  }
+  for (const f of AD_GROUP_FIELDS) {
+    const v = s.adGroupExpected[f.key];
+    if (v === undefined) continue;
+    out.push(f.type === "check" ? f.label : `${f.label}: ${f.options?.find((o) => o.value === v)?.label ?? String(v)}`);
+  }
+  return out;
+}
+
+function sameMatch(a: MatchRule, b: MatchRule): boolean {
+  return (
+    (a.channelType ?? "") === (b.channelType ?? "") &&
+    (a.nameContains ?? "").trim().toLowerCase() === (b.nameContains ?? "").trim().toLowerCase()
+  );
+}
+
+function SettingRow({
+  label,
+  value,
+  onChange,
+  children,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  children: React.ReactNode;
+}) {
+  const on = value !== NOT_CHECKED;
+  return (
+    <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <span className={cn("text-sm", on ? "font-medium text-foreground" : "text-muted-foreground")}>{label}</span>
+      <div className="w-full sm:w-64">
+        <AdminSelect value={value} onChange={(e) => onChange(e.target.value)} className={cn("h-9", !on && "text-muted-foreground")}>
+          <option value={NOT_CHECKED}>Don&apos;t check</option>
+          {children}
+        </AdminSelect>
+      </div>
+    </div>
+  );
+}
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5">
+        <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</div>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      </div>
+      <div className="divide-y rounded-md border">{children}</div>
+    </div>
+  );
+}
+
+function Editor({
+  standard,
+  others,
+  onDone,
+}: {
+  standard: Standard | null;
+  others: Standard[];
+  onDone: () => void;
+}) {
   const router = useRouter();
-  const [name, setName] = useState(standard?.name ?? "");
-  const [enabled, setEnabled] = useState(standard?.enabled ?? true);
-  const [channelType, setChannelType] = useState(standard?.match.channelType ?? "");
+  const [channelType, setChannelType] = useState(standard ? (standard.match.channelType ?? "") : "SEARCH");
   const [nameContains, setNameContains] = useState(standard?.match.nameContains ?? "");
-  const [enforced, setEnforced] = useState<EnforcedState>(initEnforced(standard?.campaignExpected ?? {}));
+  const [showException, setShowException] = useState(Boolean(standard?.match.nameContains));
+  const [campaign, setCampaign] = useState<Record<string, string>>(() =>
+    Object.fromEntries(CAMPAIGN_FIELDS.map((f) => [f.key, toSelectValue(standard?.campaignExpected[f.key])])),
+  );
+  const [adGroup, setAdGroup] = useState<Record<string, string>>(() =>
+    Object.fromEntries(AD_GROUP_FIELDS.map((f) => [f.key, toSelectValue(standard?.adGroupExpected[f.key])])),
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Only an existing any-type standard keeps an "All types" choice; new ones
+  // always pick a type.
+  const types = standard && !standard.match.channelType ? [...CAMPAIGN_TYPES, ""] : CAMPAIGN_TYPES;
+  const adGroupsApply = AD_GROUP_FIELD_TYPES.includes(channelType);
+  const settingFields = CAMPAIGN_FIELDS.filter((f) => f.group === "settings" && appliesTo(f, channelType));
+  const networkFields = CAMPAIGN_FIELDS.filter((f) => f.group === "networks" && appliesTo(f, channelType));
+
+  const match: MatchRule = {
+    ...(channelType ? { channelType } : {}),
+    ...(showException && nameContains.trim() ? { nameContains: nameContains.trim() } : {}),
+  };
+  const title = describeMatch(match, typeLabel);
+
+  // What gets saved: only checks that apply to the chosen type.
+  const campaignExpected: Expected = {};
+  for (const f of CAMPAIGN_FIELDS) {
+    const v = campaign[f.key];
+    if (v !== NOT_CHECKED && appliesTo(f, channelType)) campaignExpected[f.key] = campaignFieldValue(f, v);
+  }
+  const adGroupExpected: Expected = {};
+  if (adGroupsApply) {
+    for (const f of AD_GROUP_FIELDS) {
+      const v = adGroup[f.key];
+      if (v !== NOT_CHECKED) adGroupExpected[f.key] = f.type === "check" ? true : v;
+    }
+  }
+  const checkCount = Object.keys(campaignExpected).length + Object.keys(adGroupExpected).length;
+  const duplicate = others.find((o) => o.id !== standard?.id && sameMatch(o.match, match));
 
   async function save() {
     setSaving(true);
     setError(null);
     const body = {
-      name: name.trim(),
-      enabled,
-      match: {
-        ...(channelType ? { channelType } : {}),
-        ...(nameContains.trim() ? { nameContains: nameContains.trim() } : {}),
-      },
-      campaignExpected: toExpected(enforced),
-      adGroupExpected: {},
+      name: title,
+      enabled: standard?.enabled ?? true,
+      match,
+      campaignExpected,
+      adGroupExpected,
     };
     try {
       const res = await fetch(standard ? `/api/ads/standards/${standard.id}` : "/api/ads/standards", {
@@ -75,96 +188,152 @@ function Editor({ standard, onDone }: { standard: Standard | null; onDone: () =>
 
   return (
     <Card>
-      <CardContent className="space-y-4 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-sm">
-            <span className="mb-1 block text-xs font-medium text-muted-foreground">Name</span>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Search baseline"
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-            />
-          </label>
-          <label className="flex items-end gap-2 text-sm">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4" />
-            <span>Enabled</span>
-          </label>
-        </div>
-
+      <CardContent className="space-y-5 p-4">
         <div>
-          <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Applies to</div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <AdminSelect value={channelType} onChange={(e) => setChannelType(e.target.value)} className="h-9">
-              <option value="">Any campaign type</option>
-              {CHANNELS.map((c) => (
-                <option key={c} value={c}>
-                  {enumLabel(c)}
-                </option>
-              ))}
-            </AdminSelect>
-            <input
-              value={nameContains}
-              onChange={(e) => setNameContains(e.target.value)}
-              placeholder="Name contains… (optional)"
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-            />
+          <div className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">Campaign type</div>
+          <div className="flex flex-wrap gap-1.5">
+            {types.map((t) => (
+              <button
+                key={t || "any"}
+                type="button"
+                onClick={() => setChannelType(t)}
+                aria-pressed={channelType === t}
+                className={
+                  channelType === t
+                    ? "rounded-full border border-brand bg-brand/10 px-3 py-1 text-sm font-medium text-foreground"
+                    : "rounded-full border bg-background px-3 py-1 text-sm text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+                }
+              >
+                {t ? typeLabel(t) : "All types"}
+              </button>
+            ))}
           </div>
+
+          {showException ? (
+            <div className="mt-3 max-w-md">
+              <label className="block text-xs text-muted-foreground" htmlFor="std-name-contains">
+                Only campaigns whose name contains
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <Input
+                  id="std-name-contains"
+                  value={nameContains}
+                  onChange={(e) => setNameContains(e.target.value)}
+                  placeholder="e.g. Brand"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowException(false);
+                    setNameContains("");
+                  }}
+                  className="shrink-0 text-xs text-muted-foreground underline hover:text-foreground"
+                >
+                  Remove
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                These rules replace the plain {channelType ? typeLabel(channelType) : ""} rules for those campaigns.
+              </p>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowException(true)}
+              className="mt-2 text-xs text-muted-foreground underline hover:text-foreground"
+            >
+              Different rules for some of these campaigns (e.g. Brand)?
+            </button>
+          )}
         </div>
 
-        <div>
-          <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Enforced settings</div>
-          <div className="divide-y rounded-md border">
-            {CAMPAIGN_FIELDS.map((f) => {
-              const st = enforced[f.key];
-              return (
-                <div key={f.key} className="flex flex-wrap items-center gap-3 px-3 py-2">
-                  <label className="flex min-w-[12rem] items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={st.on}
-                      onChange={(e) => setEnforced((p) => ({ ...p, [f.key]: { ...p[f.key], on: e.target.checked } }))}
-                      className="h-4 w-4"
-                    />
-                    <span className={cn(!st.on && "text-muted-foreground")}>{f.label}</span>
-                  </label>
-                  {st.on &&
-                    (f.type === "bool" ? (
-                      <AdminSelect
-                        value={String(st.value)}
-                        onChange={(e) => setEnforced((p) => ({ ...p, [f.key]: { ...p[f.key], value: e.target.value === "true" } }))}
-                        className="h-8 w-auto"
-                      >
-                        <option value="true">Yes</option>
-                        <option value="false">No</option>
-                      </AdminSelect>
-                    ) : (
-                      <AdminSelect
-                        value={String(st.value)}
-                        onChange={(e) => setEnforced((p) => ({ ...p, [f.key]: { ...p[f.key], value: e.target.value } }))}
-                        className="h-8 w-auto"
-                      >
-                        {f.options?.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </AdminSelect>
-                    ))}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <Section title="Campaign settings">
+          {settingFields.map((f) => (
+            <SettingRow
+              key={f.key}
+              label={f.label}
+              value={campaign[f.key]}
+              onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
+            >
+              {f.type === "bool" ? (
+                <>
+                  <option value="true">{f.boolLabels?.[0] ?? "Yes"}</option>
+                  <option value="false">{f.boolLabels?.[1] ?? "No"}</option>
+                </>
+              ) : (
+                f.options?.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))
+              )}
+            </SettingRow>
+          ))}
+        </Section>
 
+        {networkFields.length > 0 && (
+          <Section title="Networks">
+            {networkFields.map((f) => (
+              <SettingRow
+                key={f.key}
+                label={f.label}
+                value={campaign[f.key]}
+                onChange={(v) => setCampaign((p) => ({ ...p, [f.key]: v }))}
+              >
+                <option value="true">{f.boolLabels?.[0] ?? "On"}</option>
+                <option value="false">{f.boolLabels?.[1] ?? "Off"}</option>
+              </SettingRow>
+            ))}
+          </Section>
+        )}
+
+        {adGroupsApply && (
+          <Section title="Ad groups & ads" hint="Checked across every enabled ad group in the campaign.">
+            {AD_GROUP_FIELDS.map((f) => (
+              <SettingRow
+                key={f.key}
+                label={f.label}
+                value={adGroup[f.key]}
+                onChange={(v) => setAdGroup((p) => ({ ...p, [f.key]: v }))}
+              >
+                {f.type === "check" ? (
+                  <option value="true">Check</option>
+                ) : (
+                  f.options?.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))
+                )}
+              </SettingRow>
+            ))}
+          </Section>
+        )}
+
+        {duplicate && (
+          <p className="text-sm text-amber-700 dark:text-amber-400">
+            {title} already have rules. Edit those instead.
+          </p>
+        )}
+        {showException && !nameContains.trim() && (
+          <p className="text-sm text-amber-700 dark:text-amber-400">Enter the text the campaign names contain, or remove it.</p>
+        )}
         {error && <p className="text-sm text-red-700 dark:text-red-400">{error}</p>}
-        <div className="flex items-center gap-2">
-          <button onClick={save} disabled={saving || !name.trim()} className={btnPrimary}>
-            {saving ? "Saving…" : standard ? "Save changes" : "Create standard"}
+
+        <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+          <button
+            onClick={save}
+            disabled={saving || checkCount === 0 || Boolean(duplicate) || (showException && !nameContains.trim())}
+            className={btnPrimary}
+          >
+            {saving ? "Saving…" : `Save rules for ${title}`}
           </button>
           <button onClick={onDone} className={btn}>
             Cancel
           </button>
+          <span className="text-xs text-muted-foreground">
+            {checkCount === 0 ? "Pick at least one setting to check." : `${checkCount} check${checkCount === 1 ? "" : "s"}`}
+          </span>
         </div>
       </CardContent>
     </Card>
@@ -175,64 +344,108 @@ export function GoogleAdsStandardsManager({ standards }: { standards: Standard[]
   const router = useRouter();
   const [editing, setEditing] = useState<Standard | "new" | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  async function remove(s: Standard) {
-    if (!confirm(`Delete standard “${s.name}”?`)) return;
+  async function request(s: Standard, init: RequestInit) {
     setBusyId(s.id);
+    setError(null);
     try {
-      await fetch(`/api/ads/standards/${s.id}`, { method: "DELETE" });
+      const res = await fetch(`/api/ads/standards/${s.id}`, init);
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? "Request failed");
+      }
       router.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusyId(null);
     }
   }
 
-  if (editing) {
-    return <Editor standard={editing === "new" ? null : editing} onDone={() => setEditing(null)} />;
+  function remove(s: Standard) {
+    if (!confirm(`Delete the rules for ${s.name}?`)) return;
+    void request(s, { method: "DELETE" });
   }
+
+  function setEnabled(s: Standard, enabled: boolean) {
+    const { name, match, campaignExpected, adGroupExpected } = s;
+    void request(s, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, enabled, match, campaignExpected, adGroupExpected }),
+    });
+  }
+
+  if (editing) {
+    return (
+      <Editor standard={editing === "new" ? null : editing} others={standards} onDone={() => setEditing(null)} />
+    );
+  }
+
+  // Plain type rules first, each followed by its name exceptions.
+  const sorted = [...standards].sort((a, b) => {
+    const ta = CAMPAIGN_TYPES.indexOf(a.match.channelType ?? "");
+    const tb = CAMPAIGN_TYPES.indexOf(b.match.channelType ?? "");
+    const ra = ta === -1 ? CAMPAIGN_TYPES.length : ta;
+    const rb = tb === -1 ? CAMPAIGN_TYPES.length : tb;
+    if (ra !== rb) return ra - rb;
+    return Number(Boolean(a.match.nameContains)) - Number(Boolean(b.match.nameContains));
+  });
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
         <button onClick={() => setEditing("new")} className={btnPrimary}>
-          New standard
+          Add rules
         </button>
       </div>
+      {error && <p className="text-sm text-red-700 dark:text-red-400">{error}</p>}
 
-      {standards.length === 0 ? (
+      {sorted.length === 0 ? (
         <Card>
           <CardContent className="p-8 text-center text-sm text-muted-foreground">
-            No standards yet. Create one to start auditing campaign settings against it.
+            No rules yet. Start with your Search campaigns — e.g. bidding Maximize conversions, Display Network off, every
+            ad group has an active ad. The Audit then flags any live campaign that doesn&apos;t match.
           </CardContent>
         </Card>
       ) : (
-        standards.map((s) => {
-          const enforcedCount = Object.keys(s.campaignExpected).length;
-          const match = [
-            s.match.channelType ? enumLabel(s.match.channelType) : "Any type",
-            s.match.nameContains ? `name contains “${s.match.nameContains}”` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+        sorted.map((s) => {
+          const title = describeMatch(s.match, typeLabel);
+          const rules = ruleSummary(s);
           return (
-            <Card key={s.id}>
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <Card key={s.id} className={cn(s.match.nameContains && "ml-4 sm:ml-8", !s.enabled && "opacity-60")}>
+              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className={cn("h-2 w-2 rounded-full", s.enabled ? "bg-emerald-500" : "bg-muted-foreground/40")} />
-                    <span className="font-medium">{s.name}</span>
-                    {!s.enabled && <span className="text-xs text-muted-foreground">disabled</span>}
+                    <span className="font-medium">{title}</span>
+                    {s.match.nameContains && (
+                      <span className="text-xs text-muted-foreground">exception — replaces the plain rules</span>
+                    )}
+                    {!s.enabled && <span className="text-xs text-muted-foreground">· off</span>}
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">
-                    {match} · {enforcedCount} enforced setting{enforcedCount === 1 ? "" : "s"}
-                  </div>
+                  <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                    {rules.map((r) => (
+                      <li key={r} className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground">
+                        {r}
+                      </li>
+                    ))}
+                    {rules.length === 0 && <li className="text-xs text-muted-foreground">No checks set</li>}
+                  </ul>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setEditing(s)} className={btn}>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button onClick={() => setEditing(s)} disabled={busyId === s.id} className={btn}>
                     Edit
                   </button>
-                  <button onClick={() => remove(s)} disabled={busyId === s.id} className={cn(btn, "text-red-700 dark:text-red-400")}>
-                    {busyId === s.id ? "…" : "Delete"}
+                  <button onClick={() => setEnabled(s, !s.enabled)} disabled={busyId === s.id} className={btn}>
+                    {s.enabled ? "Turn off" : "Turn on"}
+                  </button>
+                  <button
+                    onClick={() => remove(s)}
+                    disabled={busyId === s.id}
+                    className={cn(btn, "text-red-700 dark:text-red-400")}
+                  >
+                    Delete
                   </button>
                 </div>
               </CardContent>

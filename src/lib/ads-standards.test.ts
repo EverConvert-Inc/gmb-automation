@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { CampaignSettings } from "./queries-ads-dashboard";
-import { evaluateCampaign, evaluateCompliance, matchesStandard, type Standard } from "./ads-standards";
+import {
+  describeMatch,
+  evaluateCampaign,
+  evaluateCompliance,
+  matchesStandard,
+  needsAdGroups,
+  type AdGroupHealth,
+  type Standard,
+} from "./ads-standards";
 
 function campaign(over: Partial<CampaignSettings> = {}): CampaignSettings {
   return {
@@ -52,7 +60,7 @@ describe("evaluateCampaign", () => {
   it("errors and lists the mismatching fields", () => {
     const v = evaluateCampaign(campaign({ networks: { googleSearch: true, searchPartners: false, display: true, youtube: false } }), [standard()]);
     expect(v.verdict).toBe("error");
-    expect(v.failures).toEqual([{ key: "networkDisplay", label: "Display network", expected: false, actual: true }]);
+    expect(v.failures).toEqual([{ key: "networkDisplay", label: "Display Network", expected: false, actual: true }]);
   });
 
   it("is unmatched when no enabled standard applies", () => {
@@ -81,7 +89,7 @@ describe("needs review", () => {
     expect(v.verdict).toBe("review");
     expect(v.failures).toEqual([]);
     expect(v.unverified).toEqual([
-      { key: "networkDisplay", label: "Display network", expected: false, reason: "not_applicable" },
+      { key: "networkDisplay", label: "Display Network", expected: false, reason: "not_applicable" },
     ]);
   });
 
@@ -126,5 +134,105 @@ describe("evaluateCompliance", () => {
 
   it("compliancePct is null when nothing is evaluated", () => {
     expect(evaluateCompliance([campaign({ type: "PERFORMANCE_MAX" })], [standard()]).summary.compliancePct).toBeNull();
+  });
+});
+
+describe("which standard governs", () => {
+  it("a name exception beats the plain rules for its type, whatever the order", () => {
+    const plain = standard({ id: "plain", match: { channelType: "SEARCH" } });
+    const brand = standard({ id: "brand", match: { channelType: "SEARCH", nameContains: "brand" } });
+    expect(evaluateCampaign(campaign({ name: "Brand - Search" }), [plain, brand]).standardId).toBe("brand");
+    expect(evaluateCampaign(campaign({ name: "Brand - Search" }), [brand, plain]).standardId).toBe("brand");
+    expect(evaluateCampaign(campaign({ name: "Generic" }), [brand, plain]).standardId).toBe("plain");
+  });
+
+  it("type-specific rules beat an any-type standard", () => {
+    const any = standard({ id: "any", match: {} });
+    const search = standard({ id: "search", match: { channelType: "SEARCH" } });
+    expect(evaluateCampaign(campaign(), [any, search]).standardId).toBe("search");
+  });
+
+  it("describes a match in words", () => {
+    const label = (t: string) => (t === "SEARCH" ? "Search" : t);
+    expect(describeMatch({ channelType: "SEARCH" }, label)).toBe("Search campaigns");
+    expect(describeMatch({ channelType: "SEARCH", nameContains: "Brand" }, label)).toBe("Search campaigns named “Brand”");
+    expect(describeMatch({}, label)).toBe("All campaigns");
+  });
+});
+
+describe("ad-group checks", () => {
+  const group = (over: Partial<AdGroupHealth> = {}): AdGroupHealth => ({
+    campaignId: "1",
+    adGroupId: "g1",
+    name: "Car accident",
+    enabledAds: 2,
+    rsaStrengths: ["GOOD", "EXCELLENT"],
+    ...over,
+  });
+  const withAdGroups = (adGroupExpected: Standard["adGroupExpected"]) =>
+    standard({ campaignExpected: {}, adGroupExpected });
+
+  it("passes when every ad group meets them", () => {
+    const v = evaluateCampaign(campaign(), [withAdGroups({ hasActiveAd: true, minAdStrength: "GOOD" })], [group()]);
+    expect(v.verdict).toBe("passed");
+  });
+
+  it("lists ad groups with no active ad", () => {
+    const v = evaluateCampaign(
+      campaign(),
+      [withAdGroups({ hasActiveAd: true })],
+      [group(), group({ adGroupId: "g2", name: "Empty", enabledAds: 0, rsaStrengths: [] })],
+    );
+    expect(v.verdict).toBe("error");
+    expect(v.adGroupFailures).toEqual([
+      {
+        key: "hasActiveAd",
+        label: "Every ad group has an active ad",
+        expected: true,
+        total: 2,
+        offenders: [{ adGroupId: "g2", name: "Empty", reason: "no active ads" }],
+      },
+    ]);
+  });
+
+  it("flags ads below the minimum strength and skips unrated ones", () => {
+    const v = evaluateCampaign(
+      campaign(),
+      [withAdGroups({ minAdStrength: "GOOD" })],
+      [
+        group({ adGroupId: "a", rsaStrengths: ["POOR", "AVERAGE", "GOOD"] }),
+        group({ adGroupId: "b", rsaStrengths: ["PENDING", "UNSPECIFIED"] }),
+        group({ adGroupId: "c", rsaStrengths: ["AVERAGE"] }),
+      ],
+    );
+    expect(v.adGroupFailures[0].offenders).toEqual([
+      { adGroupId: "a", name: "Car accident", reason: "2 ads below, worst poor" },
+      { adGroupId: "c", name: "Car accident", reason: "1 ad average" },
+    ]);
+  });
+
+  it("only looks at the campaign's own ad groups", () => {
+    const v = evaluateCampaign(
+      campaign(),
+      [withAdGroups({ hasActiveAd: true })],
+      [group({ campaignId: "other", enabledAds: 0 })],
+    );
+    expect(v.verdict).toBe("passed");
+  });
+
+  it("needs review when ad groups weren't loaded, or the campaign isn't Search", () => {
+    const std = withAdGroups({ hasActiveAd: true });
+    const notLoaded = evaluateCampaign(campaign(), [std], null);
+    expect(notLoaded.verdict).toBe("review");
+    expect(notLoaded.unverified[0].reason).toBe("unavailable");
+
+    const pmax = evaluateCampaign(campaign({ type: "PERFORMANCE_MAX" }), [standard({ match: {}, campaignExpected: {}, adGroupExpected: { hasActiveAd: true } })], []);
+    expect(pmax.unverified[0].reason).toBe("not_applicable");
+  });
+
+  it("needsAdGroups is true only when an enabled standard checks them", () => {
+    expect(needsAdGroups([standard()])).toBe(false);
+    expect(needsAdGroups([withAdGroups({ hasActiveAd: true })])).toBe(true);
+    expect(needsAdGroups([{ ...withAdGroups({ hasActiveAd: true }), enabled: false }])).toBe(false);
   });
 });

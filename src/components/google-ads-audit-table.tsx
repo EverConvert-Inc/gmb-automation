@@ -85,8 +85,12 @@ const STATUS_FILTERS = [
 type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 
 function unverifiedReason(u: FieldUnverified, type: string): string {
-  return u.reason === "not_applicable" ? `doesn't apply to ${enumLabel(type)}` : "Google returned no value";
+  if (u.reason === "not_applicable") return `doesn't apply to ${enumLabel(type)}`;
+  if (u.reason === "unavailable") return "ad groups couldn't be loaded";
+  return "Google returned no value";
 }
+
+const MAX_OFFENDERS = 8;
 
 const EMPTY_SUMMARY: ComplianceSummary = { evaluated: 0, passed: 0, errors: 0, review: 0, unmatched: 0, compliancePct: null };
 const LOAD_ALL_CONCURRENCY = 4;
@@ -94,7 +98,13 @@ const LOAD_ALL_CONCURRENCY = 4;
 type Breakdown =
   | { state: "loading" }
   | { state: "error"; error: string }
-  | { state: "done"; campaigns: CampaignSettings[]; verdicts: CampaignVerdict[]; summary: ComplianceSummary };
+  | {
+      state: "done";
+      campaigns: CampaignSettings[];
+      verdicts: CampaignVerdict[];
+      summary: ComplianceSummary;
+      adGroupError: string | null;
+    };
 
 export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string; name: string }> }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -117,6 +127,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         campaigns?: CampaignSettings[];
         verdicts?: CampaignVerdict[];
         summary?: ComplianceSummary;
+        adGroupError?: string | null;
         error?: string;
       };
       if (!res.ok) throw new Error(json.error ?? "Failed to load settings");
@@ -127,6 +138,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
           campaigns: json.campaigns ?? [],
           verdicts: json.verdicts ?? [],
           summary: json.summary ?? EMPTY_SUMMARY,
+          adGroupError: json.adGroupError ?? null,
         },
       }));
     } catch (e) {
@@ -279,6 +291,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                     </span>
                   </td>
                 </tr>
+                {isOpen && d?.state === "done" && d.adGroupError && (
+                  <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-amber-700 dark:text-amber-400">Ad-group checks couldn&apos;t run for this account: {d.adGroupError}</td></tr>
+                )}
                 {isOpen && d?.state === "loading" && (
                   <tr><td colSpan={COLS} className="px-3 py-2 pl-10 text-xs text-muted-foreground">Loading settings…</td></tr>
                 )}
@@ -295,7 +310,8 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                   d?.state === "done" &&
                   shown.map((c) => {
                     const v = verdictMap?.get(c.campaignId);
-                    const hasDetails = (v?.failures.length ?? 0) + (v?.unverified?.length ?? 0) > 0;
+                    const hasDetails =
+                      (v?.failures.length ?? 0) + (v?.adGroupFailures?.length ?? 0) + (v?.unverified?.length ?? 0) > 0;
                     const showDetails = hasDetails && openDetails.has(c.campaignId);
                     return (
                       <Fragment key={c.campaignId}>
@@ -325,7 +341,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           <td className={cn(TD, "pr-4 text-muted-foreground")}>{c.trackingTemplate ? "Set" : "Not set"}</td>
                         </tr>
                         {showDetails && v && (
-                          <tr className={v.failures.length > 0 ? "bg-red-500/[0.03]" : "bg-amber-500/[0.03]"}>
+                          <tr className={v.verdict === "error" ? "bg-red-500/[0.03]" : "bg-amber-500/[0.03]"}>
                             <td className={TD} />
                             <td colSpan={COLS - 1} className="space-y-1 px-3 py-2 pl-10 text-xs">
                               {v.failures.length > 0 && (
@@ -340,6 +356,22 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                                   ))}
                                 </div>
                               )}
+                              {v.adGroupFailures?.map((f) => (
+                                <div key={f.key}>
+                                  <span className="text-foreground">{f.label}: </span>
+                                  <span className="font-medium text-red-700 dark:text-red-400">
+                                    {f.offenders.length} of {f.total} ad group{f.total === 1 ? "" : "s"} fail
+                                  </span>
+                                  <span className="text-muted-foreground">
+                                    {" — "}
+                                    {f.offenders
+                                      .slice(0, MAX_OFFENDERS)
+                                      .map((o) => `${o.name} (${o.reason})`)
+                                      .join(" · ")}
+                                    {f.offenders.length > MAX_OFFENDERS && ` · +${f.offenders.length - MAX_OFFENDERS} more`}
+                                  </span>
+                                </div>
+                              ))}
                               {(v.unverified?.length ?? 0) > 0 && (
                                 <div>
                                   <span className="text-muted-foreground">Not checked against {v.standardName}: </span>

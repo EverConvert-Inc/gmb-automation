@@ -15,6 +15,7 @@ import { eachIsoDate, type WindowCoverage } from "./ads-dashboard-compare";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { computePacing, daysInMonthOf, type Pacing } from "./queries-google-ads-pacing";
 import { yesterdayIsoEastern } from "./date-utils";
+import type { AdGroupHealth } from "./ads-standards";
 
 // Read side of the Ads Dashboard (/ads). Search terms, keywords and Search
 // campaign totals come from the three ppc_*_daily tables written by
@@ -1048,6 +1049,50 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Camp
         display: Boolean(ns.target_content_network ?? false),
         youtube: Boolean(ns.target_youtube ?? false),
       },
+    };
+  });
+}
+
+// Every enabled ad group in the account's non-removed Search campaigns, with
+// a count of its enabled ads and the ad strength of each enabled responsive
+// search ad — what the Audit's ad-group checks need. Current state only (no
+// date range), so the current-status filters are correct here.
+export async function getAccountAdGroupHealth(clientId: string): Promise<AdGroupHealth[]> {
+  const customer = await liveCustomer(clientId);
+  const scope = `campaign.status != 'REMOVED' AND campaign.advertising_channel_type = 'SEARCH' AND ad_group.status = 'ENABLED'`;
+  const [groupRows, adRows] = await Promise.all([
+    customer.query(`
+      SELECT campaign.id, ad_group.id, ad_group.name
+      FROM ad_group
+      WHERE ${scope}`) as Promise<GaqlRow[]>,
+    customer.query(`
+      SELECT ad_group.id, ad_group_ad.ad.type, ad_group_ad.ad_strength
+      FROM ad_group_ad
+      WHERE ${scope} AND ad_group_ad.status = 'ENABLED'`) as Promise<GaqlRow[]>,
+  ]);
+
+  const ads = new Map<string, { count: number; rsaStrengths: string[] }>();
+  for (const r of adRows) {
+    const groupId = String(r.ad_group?.id ?? "");
+    const aga = r.ad_group_ad ?? {};
+    const ad = (aga.ad ?? {}) as Record<string, unknown>;
+    const entry = ads.get(groupId) ?? { count: 0, rsaStrengths: [] };
+    entry.count += 1;
+    if (enumName("AdType", ad.type) === "RESPONSIVE_SEARCH_AD") {
+      entry.rsaStrengths.push(enumName("AdStrength", aga.ad_strength));
+    }
+    ads.set(groupId, entry);
+  }
+
+  return groupRows.map((r): AdGroupHealth => {
+    const adGroupId = String(r.ad_group?.id ?? "");
+    const a = ads.get(adGroupId);
+    return {
+      campaignId: String(r.campaign?.id ?? ""),
+      adGroupId,
+      name: String(r.ad_group?.name ?? ""),
+      enabledAds: a?.count ?? 0,
+      rsaStrengths: a?.rsaStrengths ?? [],
     };
   });
 }
