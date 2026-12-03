@@ -1,15 +1,46 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Copy, MessageCircle, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, History as HistoryIcon, MessageCircle, RotateCcw, SquarePen, Trash2, X } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
+import {
+  deleteThread,
+  EMPTY_HISTORY,
+  HISTORY_KEY,
+  parseHistory,
+  relativeTime,
+  upsertThread,
+  type History,
+} from "@/lib/ads-assistant-history";
 import { cn } from "@/lib/utils";
 
 type Question = { role: "user"; text: string };
 type Reply = { role: "assistant"; text: string; status: "streaming" | "complete" | "error"; error?: string };
 type Msg = Question | Reply;
+type Phase = "closed" | "open" | "closing";
+
+const OPEN_KEY = "ads-assistant:open"; // sessionStorage: reopen after a refresh
+const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `t${Date.now()}`);
+
+// localStorage can be missing or full (private windows); history is a nicety.
+function readStorage(storage: "local" | "session", key: string): string | null {
+  try {
+    return (storage === "local" ? window.localStorage : window.sessionStorage).getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeStorage(storage: "local" | "session", key: string, value: string | null) {
+  try {
+    const s = storage === "local" ? window.localStorage : window.sessionStorage;
+    if (value === null) s.removeItem(key);
+    else s.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
 type Turn = { question: Question; answer: Reply | null; index: number };
 
 // Stages the thinking indicator steps through (it stops on the last one).
@@ -92,8 +123,12 @@ function ActionButton({ onClick, label, children }: { onClick: () => void; label
 // while you're at the bottom, with a "Latest" button otherwise. Copy and
 // Retry appear once an answer is complete.
 export function GoogleAdsAssistant() {
-  const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState<Phase>("closed");
+  const open = phase !== "closed";
+  const [view, setView] = useState<"chat" | "history">("chat");
   const [messages, setMessages] = useState<Msg[]>([]);
+  const [history, setHistory] = useState<History>(EMPTY_HISTORY);
+  const [threadId, setThreadId] = useState<string>("");
   const [input, setInput] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -126,6 +161,89 @@ export function GoogleAdsAssistant() {
   }, [open]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Restore saved chats (this browser only) and whether the panel was open.
+  useEffect(() => {
+    const h = parseHistory(readStorage("local", HISTORY_KEY));
+    setHistory(h);
+    const active = h.threads.find((t) => t.id === h.activeId);
+    if (active) {
+      setThreadId(active.id);
+      setMessages(active.messages);
+    } else {
+      setThreadId(newId());
+    }
+    if (readStorage("session", OPEN_KEY) === "1") setPhase("open");
+  }, []);
+
+  // Save the thread when a question is asked and when its answer settles —
+  // not on every streamed character.
+  const streaming = messages.some((m) => m.role === "assistant" && m.status === "streaming");
+  useEffect(() => {
+    if (!threadId || messages.length === 0) return;
+    setHistory((h) => {
+      const next = upsertThread(h, threadId, messages, Date.now());
+      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- save points only
+  }, [threadId, messages.length, streaming]);
+
+  function openPanel() {
+    setPhase("open");
+    writeStorage("session", OPEN_KEY, "1");
+  }
+  function closePanel() {
+    setPhase("closing");
+    writeStorage("session", OPEN_KEY, null);
+  }
+  // Stop an answer that's still arriving and save it as stopped, so the
+  // saved chat never sits on "streaming".
+  function stopCurrent() {
+    if (!streaming) return;
+    abortRef.current?.abort();
+    const stopped = messages.map((m) =>
+      m.role === "assistant" && m.status === "streaming"
+        ? { ...m, status: "error" as const, error: "Stopped — you switched chats before the answer finished." }
+        : m,
+    );
+    setHistory((h) => {
+      const next = upsertThread(h, threadId, stopped, Date.now());
+      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
+  function newChat() {
+    stopCurrent();
+    setMessages([]);
+    setThreadId(newId());
+    setView("chat");
+    setHistory((h) => {
+      const next = { ...h, activeId: null };
+      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
+      return next;
+    });
+    inputRef.current?.focus();
+  }
+  function openThread(id: string) {
+    const t = history.threads.find((x) => x.id === id);
+    if (!t) return;
+    stopCurrent();
+    setThreadId(t.id);
+    setMessages(t.messages);
+    setView("chat");
+  }
+  function removeThread(id: string) {
+    setHistory((h) => {
+      const next = deleteThread(h, id);
+      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (id === threadId) {
+      setMessages([]);
+      setThreadId(newId());
+    }
+  }
 
   // A new question: settle it at the top of the thread.
   const questions = messages.filter((m) => m.role === "user").length;
@@ -265,11 +383,11 @@ export function GoogleAdsAssistant() {
     return (
       <button
         type="button"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-brand px-4 py-3 text-sm font-medium text-brand-foreground shadow-lg ring-1 ring-black/5 transition hover:brightness-105"
+        onClick={openPanel}
+        className="assistant-launcher-in fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-brand px-4 py-3 text-sm font-medium text-brand-foreground shadow-lg ring-1 ring-black/5 transition hover:brightness-105"
       >
         <MessageCircle className="h-4 w-4" />
-        Ask about your accounts
+        Ask about the accounts
       </button>
     );
   }
@@ -278,7 +396,16 @@ export function GoogleAdsAssistant() {
     <div
       role="dialog"
       aria-label="Google Ads assistant"
-      className="fixed bottom-5 right-5 z-40 flex h-[min(40rem,calc(100vh-2.5rem))] w-[min(28rem,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl"
+      onAnimationEnd={(e) => {
+        if (e.target === e.currentTarget && phase === "closing") setPhase("closed");
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") closePanel();
+      }}
+      className={cn(
+        "fixed bottom-5 right-5 z-40 flex h-[min(40rem,calc(100vh-2.5rem))] w-[min(28rem,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl",
+        phase === "closing" ? "assistant-panel-out" : "assistant-panel-in",
+      )}
     >
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="flex items-center gap-2.5">
@@ -286,17 +413,76 @@ export function GoogleAdsAssistant() {
           <span className="h-3.5 w-px bg-border" aria-hidden />
           <span className="text-sm font-medium">Ads assistant</span>
         </div>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          aria-label="Close"
-          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === "history" ? "chat" : "history"))}
+            aria-label="Past chats"
+            aria-pressed={view === "history"}
+            title="Past chats"
+            className={cn(
+              "rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground",
+              view === "history" && "bg-muted text-foreground",
+            )}
+          >
+            <HistoryIcon className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={newChat}
+            aria-label="New chat"
+            title="New chat"
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <SquarePen className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={closePanel}
+            aria-label="Close"
+            title="Close"
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      {view === "history" && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+          <div className="px-2 pb-2 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Past chats · this browser
+          </div>
+          {history.threads.length === 0 && <p className="px-2 text-sm text-muted-foreground">No saved chats yet.</p>}
+          <ul className="space-y-0.5">
+            {history.threads.map((t) => (
+              <li key={t.id} className="group flex items-center gap-1 rounded-lg hover:bg-muted/60">
+                <button
+                  type="button"
+                  onClick={() => openThread(t.id)}
+                  className={cn("min-w-0 flex-1 px-2 py-2 text-left", t.id === threadId && "font-medium")}
+                >
+                  <div className="truncate text-[13px]">{t.title}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {relativeTime(t.updatedAt, Date.now())} · {t.messages.filter((m) => m.role === "user").length} question
+                    {t.messages.filter((m) => m.role === "user").length === 1 ? "" : "s"}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeThread(t.id)}
+                  aria-label={`Delete “${t.title}”`}
+                  className="mr-1 rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:bg-background hover:text-red-700 focus:opacity-100 group-hover:opacity-100 dark:hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className={cn("relative min-h-0 flex-1", view === "history" && "hidden")}>
         <div ref={viewportRef} onScroll={onScroll} className="h-full overflow-y-auto px-4">
           {turns.length === 0 && (
             <div className="space-y-3 py-5">
@@ -386,7 +572,7 @@ export function GoogleAdsAssistant() {
       </div>
 
       <form
-        className="p-3 pt-2"
+        className={cn("p-3 pt-2", view === "history" && "hidden")}
         onSubmit={(e) => {
           e.preventDefault();
           void ask(input);
