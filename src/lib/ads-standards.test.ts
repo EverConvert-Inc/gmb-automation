@@ -127,7 +127,7 @@ describe("needs review", () => {
       [campaign({ campaignId: "ok" }), campaign({ campaignId: "pm", type: "PERFORMANCE_MAX" })],
       [anyType],
     );
-    expect(summary).toEqual({ evaluated: 1, passed: 1, errors: 0, review: 1, unmatched: 0, compliancePct: 1 });
+    expect(summary).toEqual({ evaluated: 1, passed: 1, errors: 0, review: 1, unmatched: 0, notLive: 0, compliancePct: 1 });
   });
 });
 
@@ -139,7 +139,7 @@ describe("evaluateCompliance", () => {
       campaign({ campaignId: "other", type: "PERFORMANCE_MAX" }),
     ];
     const { summary } = evaluateCompliance(campaigns, [standard()]);
-    expect(summary).toEqual({ evaluated: 2, passed: 1, errors: 1, review: 0, unmatched: 1, compliancePct: 0.5 });
+    expect(summary).toEqual({ evaluated: 2, passed: 1, errors: 1, review: 0, unmatched: 1, notLive: 0, compliancePct: 0.5 });
   });
 
   it("compliancePct is null when nothing is evaluated", () => {
@@ -305,5 +305,20 @@ describe("checked against how Google Ads actually works", () => {
     // An old standard that still carries one is ignored, not failed.
     const old = standard({ campaignExpected: { budgetDelivery: "STANDARD", networkYouTube: false } });
     expect(evaluateCampaign(campaign(), [old]).verdict).toBe("passed");
+  });
+});
+
+describe("only live campaigns are judged", () => {
+  it("a paused campaign is not live, whatever its settings", () => {
+    const v = evaluateCampaign(campaign({ status: "PAUSED", networks: { searchPartners: true, display: true } }), [standard()]);
+    expect(v.verdict).toBe("not_live");
+    expect(v.failures).toEqual([]);
+  });
+  it("paused campaigns stay out of compliance %", () => {
+    const { summary } = evaluateCompliance(
+      [campaign({ campaignId: "a" }), campaign({ campaignId: "b", status: "PAUSED", locationTargeting: "PRESENCE_OR_INTEREST" })],
+      [standard()],
+    );
+    expect(summary).toMatchObject({ evaluated: 1, passed: 1, errors: 0, notLive: 1, compliancePct: 1 });
   });
 });

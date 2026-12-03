@@ -311,7 +311,8 @@ export type FieldUnverified = {
   reason: "not_applicable" | "unknown" | "unavailable";
 };
 
-export type Verdict = "passed" | "error" | "review" | "unmatched";
+// not_live: paused or removed — only campaigns that can run are judged.
+export type Verdict = "passed" | "error" | "review" | "unmatched" | "not_live";
 
 export type CampaignVerdict = {
   campaignId: string;
@@ -339,6 +340,18 @@ export function evaluateCampaign(
   standards: Standard[],
   adGroups: AdGroupHealth[] | null = null,
 ): CampaignVerdict {
+  // Only what's live matters: a paused campaign's settings aren't judged.
+  if (c.status !== "ENABLED") {
+    return {
+      campaignId: c.campaignId,
+      verdict: "not_live",
+      standardId: null,
+      standardName: null,
+      failures: [],
+      adGroupFailures: [],
+      unverified: [],
+    };
+  }
   const std = governingStandard(c, standards);
   if (!std) {
     return {
@@ -408,6 +421,7 @@ export type ComplianceSummary = {
   errors: number;
   review: number; // matched, but an enforced check couldn't be judged
   unmatched: number;
+  notLive: number; // paused / removed — not judged
   compliancePct: number | null; // passed / evaluated (review is left out)
 };
 
@@ -427,6 +441,7 @@ export function evaluateCompliance(
   const errors = verdicts.filter((v) => v.verdict === "error").length;
   const review = verdicts.filter((v) => v.verdict === "review").length;
   const unmatched = verdicts.filter((v) => v.verdict === "unmatched").length;
+  const notLive = verdicts.filter((v) => v.verdict === "not_live").length;
   const evaluated = passed + errors;
   return {
     verdicts,
@@ -436,6 +451,7 @@ export function evaluateCompliance(
       errors,
       review,
       unmatched,
+      notLive,
       compliancePct: evaluated > 0 ? passed / evaluated : null,
     },
   };

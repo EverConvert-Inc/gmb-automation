@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { cn } from "@/lib/utils";
 import type { CampaignSettings } from "@/lib/queries-ads-dashboard";
-import { CAMPAIGN_FIELDS, type CampaignVerdict, type ComplianceSummary, type FieldUnverified, type Verdict } from "@/lib/ads-standards";
+import { InfoTooltip } from "@/components/ui/info-tooltip";
+import { CAMPAIGN_FIELDS, type AdGroupHealth, type CampaignVerdict, type ComplianceSummary, type FieldUnverified, type Verdict } from "@/lib/ads-standards";
 import { enumLabel, money0, statusRank } from "@/lib/google-ads-format";
 
 const TH = "whitespace-nowrap px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
@@ -73,6 +74,7 @@ function VerdictBadge({ verdict }: { verdict: CampaignVerdict["verdict"] }) {
     error: ["bg-red-500/10 text-red-700 dark:text-red-400", "Error"],
     review: ["bg-amber-500/10 text-amber-700 dark:text-amber-400", "Needs review"],
     unmatched: ["bg-muted text-muted-foreground", "Unmatched"],
+    not_live: ["bg-muted text-muted-foreground", "Not live"],
   } as const;
   const [cls, label] = map[verdict];
   return <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide", cls)}>{label}</span>;
@@ -96,7 +98,7 @@ const SORTS = [
 ] as const;
 type SortKey = (typeof SORTS)[number]["value"];
 
-const VERDICT_RANK: Record<string, number> = { error: 0, review: 1, passed: 2, unmatched: 3 };
+const VERDICT_RANK: Record<string, number> = { error: 0, review: 1, passed: 2, unmatched: 3, not_live: 4 };
 
 function sortCampaigns(
   list: CampaignSettings[],
@@ -129,6 +131,13 @@ function unverifiedReason(u: FieldUnverified, type: string): string {
 
 const MAX_OFFENDERS = 8;
 
+// "Excellent ×2, Poor ×1" from each enabled RSA's ad strength.
+function strengthList(strengths: string[]): string {
+  const counts = new Map<string, number>();
+  for (const s of strengths) counts.set(s, (counts.get(s) ?? 0) + 1);
+  return [...counts.entries()].map(([s, n]) => `${enumLabel(s)} ×${n}`).join(", ");
+}
+
 const BID_LABEL = new Map(CAMPAIGN_FIELDS.find((f) => f.key === "biddingStrategy")?.options?.map((o) => [o.value, o.label]));
 const bidLabel = (v: string) => BID_LABEL.get(v)?.replace(" (no target)", "") ?? enumLabel(v);
 
@@ -155,7 +164,15 @@ function aiMaxLabel(c: CampaignSettings): string {
   return extras.length ? `On (${extras.join(", ")})` : "On";
 }
 
-const EMPTY_SUMMARY: ComplianceSummary = { evaluated: 0, passed: 0, errors: 0, review: 0, unmatched: 0, compliancePct: null };
+const EMPTY_SUMMARY: ComplianceSummary = {
+  evaluated: 0,
+  passed: 0,
+  errors: 0,
+  review: 0,
+  unmatched: 0,
+  notLive: 0,
+  compliancePct: null,
+};
 const LOAD_ALL_CONCURRENCY = 4;
 
 type Breakdown =
@@ -167,6 +184,7 @@ type Breakdown =
       verdicts: CampaignVerdict[];
       summary: ComplianceSummary;
       adGroupError: string | null;
+      adGroups: AdGroupHealth[] | null;
       aiMaxError: string | null;
       channelsError: string | null;
     };
@@ -177,7 +195,8 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
   const [data, setData] = useState<Record<string, Breakdown>>({});
   const [query, setQuery] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<"all" | Verdict>("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  // Live campaigns by default — paused ones aren't judged.
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ENABLED");
   const [sort, setSort] = useState<SortKey>("status");
   const [loadingAll, setLoadingAll] = useState(false);
   // Accounts already requested, so a toggle during "Load all" can't double-fetch.
@@ -193,6 +212,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         verdicts?: CampaignVerdict[];
         summary?: ComplianceSummary;
         adGroupError?: string | null;
+        adGroups?: AdGroupHealth[] | null;
         aiMaxError?: string | null;
         channelsError?: string | null;
         error?: string;
@@ -205,6 +225,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
           verdicts: json.verdicts ?? [],
           summary: json.summary ?? EMPTY_SUMMARY,
           adGroupError: json.adGroupError ?? null,
+          adGroups: json.adGroups ?? null,
           aiMaxError: json.aiMaxError ?? null,
           channelsError: json.channelsError ?? null,
         },
@@ -330,7 +351,11 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         <thead className="border-b">
           <tr>
             <th className={cn(TH, "pl-4")}>Campaign</th>
-            <th className={TH}>Compliance</th>
+            <th className={TH}>
+              <InfoTooltip label="Compliance" aria-label="What compliance means">
+                Whether a live campaign matches the rules set for its type on Standards.
+              </InfoTooltip>
+            </th>
             <th className={TH}>Bidding</th>
             <th className={TH}>Budget</th>
             <th className={TH}>Location</th>
@@ -366,8 +391,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                       {d?.state === "done" && (
                         <span className="text-xs font-normal text-muted-foreground">
                           {d.summary.evaluated + d.summary.review === 0
-                            ? `· ${d.campaigns.length} campaigns · no standards matched`
+                            ? `· ${d.campaigns.length - d.summary.notLive} live campaigns · no standards matched`
                             : `· ${d.summary.compliancePct === null ? "nothing judged yet" : `${Math.round(d.summary.compliancePct * 100)}% compliant`} · ${d.summary.passed} pass · ${d.summary.errors} error${d.summary.review > 0 ? ` · ${d.summary.review} needs review` : ""} · ${d.summary.unmatched} unmatched`}
+                          {d.summary.notLive > 0 && ` · ${d.summary.notLive} paused (not checked)`}
                         </span>
                       )}
                     </span>
@@ -398,8 +424,11 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                   d?.state === "done" &&
                   shown.map((c) => {
                     const v = verdictMap?.get(c.campaignId);
-                    const hasDetails =
-                      (v?.failures.length ?? 0) + (v?.adGroupFailures?.length ?? 0) + (v?.unverified?.length ?? 0) > 0;
+                    // Every judged campaign opens: failures, unchecked rules, and
+                    // what the ad-group checks actually read — so a pass can be
+                    // verified, not just trusted.
+                    const myGroups = d.adGroups?.filter((g) => g.campaignId === c.campaignId) ?? null;
+                    const hasDetails = v?.verdict === "passed" || v?.verdict === "error" || v?.verdict === "review";
                     const showDetails = hasDetails && openDetails.has(c.campaignId);
                     return (
                       <Fragment key={c.campaignId}>
@@ -455,9 +484,34 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           </td>
                         </tr>
                         {showDetails && v && (
-                          <tr className={v.verdict === "error" ? "bg-red-500/[0.03]" : "bg-amber-500/[0.03]"}>
+                          <tr
+                            className={
+                              v.verdict === "error"
+                                ? "bg-red-500/[0.03]"
+                                : v.verdict === "review"
+                                  ? "bg-amber-500/[0.03]"
+                                  : "bg-muted/20"
+                            }
+                          >
                             <td className={TD} />
                             <td colSpan={COLS - 1} className="space-y-1 px-3 py-2 pl-10 text-xs">
+                              {v.verdict === "passed" && (
+                                <div className="text-muted-foreground">
+                                  Matches every rule in {v.standardName}.
+                                </div>
+                              )}
+                              {myGroups && myGroups.length > 0 && (
+                                <div className="text-muted-foreground">
+                                  Ad groups checked (enabled only):{" "}
+                                  {myGroups.map((g, i) => (
+                                    <span key={g.adGroupId} className="text-foreground">
+                                      {i > 0 && " · "}
+                                      {g.name} — {g.enabledAds} active ad{g.enabledAds === 1 ? "" : "s"}
+                                      {g.rsaStrengths.length > 0 && `, ad strength ${strengthList(g.rsaStrengths)}`}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               {v.failures.length > 0 && (
                                 <div>
                                   <span className="text-muted-foreground">Against {v.standardName}: </span>

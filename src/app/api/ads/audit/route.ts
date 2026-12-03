@@ -38,7 +38,7 @@ export async function GET(req: Request) {
       }
     }
     const { verdicts, summary } = evaluateCompliance(campaigns, standards, adGroups);
-    return NextResponse.json({ campaigns, verdicts, summary, adGroupError, aiMaxError, channelsError });
+    return NextResponse.json({ campaigns, verdicts, summary, adGroupError, aiMaxError, channelsError, adGroups });
   } catch (err) {
     return NextResponse.json({ error: stringifyError(err) }, { status: 500 });
   }
