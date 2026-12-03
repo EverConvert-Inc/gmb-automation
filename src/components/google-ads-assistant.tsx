@@ -129,7 +129,7 @@ export function GoogleAdsAssistant() {
                 </div>
               </div>
             ))}
-            {busy && <div className="text-xs text-muted-foreground">Reading the accounts…</div>}
+            {busy && <div className="text-xs text-muted-foreground">Reading the accounts and thinking it through — can take up to a minute…</div>}
             {error && <div className="text-xs text-red-700 dark:text-red-400">{error}</div>}
             <div ref={endRef} />
           </div>

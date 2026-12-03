@@ -206,7 +206,9 @@ classification. A non-match falls back to tracker-name classification.
   `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in
   `src/lib/ads-assistant-context.ts` (campaigns 30d vs prior 30d, 14 days of daily
   spend, top search terms, CallRail calls/signed, account health, the brief). Aggregates
-  only — never call recordings, transcripts or caller details. Read-only.
+  only — never call recordings, transcripts or caller details. Read-only. Model:
+  `gemini-4-hydrogen` (override `ADS_ASSISTANT_GEMINI_MODEL`), falling back to
+  `gemini-3.8-flash` on any failure — check Google's model list before changing either.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change

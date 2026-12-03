@@ -6,7 +6,15 @@ import { yesterdayIsoEastern } from "@/lib/date-utils";
 import { stringifyError } from "@/lib/leads/sync";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+// The chat's model. gemini-4-hydrogen (Gemini 4, high reasoning by default;
+// $1.50 / $7.50 per 1M tokens — the same as gemini-3.8-flash from Jan 2027)
+// per Google's model list, 2026-12-03. Gemini 4 models had no "stable" badge
+// then, so a failure falls back to the stable gemini-3.8-flash rather than
+// failing the question. ADS_ASSISTANT_GEMINI_MODEL overrides the first choice.
+const PRIMARY_MODEL = "gemini-4-hydrogen";
+const FALLBACK_MODEL = "gemini-3.8-flash";
 
 const Body = z.object({
   messages: z
@@ -45,12 +53,15 @@ export async function POST(req: Request) {
     const transcript = parsed.messages
       .map((m) => `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.text}`)
       .join("\n\n");
-    const result = await generateJson(SYSTEM, `DATA:\n${data}\n\nCONVERSATION:\n${transcript}`, {
-      timeoutMs: 45_000,
-      // Its own model setting: analysis benefits from a stronger model than
-      // the shared GEMINI_MODEL (used for LSA lead rating). Unset = that one.
-      model: process.env.ADS_ASSISTANT_GEMINI_MODEL?.trim() || undefined,
-    });
+    const prompt = `DATA:\n${data}\n\nCONVERSATION:\n${transcript}`;
+    const primary = process.env.ADS_ASSISTANT_GEMINI_MODEL?.trim() || PRIMARY_MODEL;
+    let model = primary;
+    let result = await generateJson(SYSTEM, prompt, { model, timeoutMs: 75_000 });
+    if (!result.ok && primary !== FALLBACK_MODEL) {
+      console.warn(`[ads/ask] ${primary} failed, falling back to ${FALLBACK_MODEL}: ${result.error}`);
+      model = FALLBACK_MODEL;
+      result = await generateJson(SYSTEM, prompt, { model, timeoutMs: 35_000 });
+    }
     if (!result.ok) return NextResponse.json({ error: `Gemini: ${result.error}` }, { status: 502 });
     let answer = "";
     try {
@@ -59,7 +70,7 @@ export async function POST(req: Request) {
       answer = result.text.trim();
     }
     if (!answer) return NextResponse.json({ error: "Empty answer — try rephrasing." }, { status: 502 });
-    return NextResponse.json({ answer });
+    return NextResponse.json({ answer, model });
   } catch (err) {
     return NextResponse.json({ error: stringifyError(err) }, { status: 500 });
   }
