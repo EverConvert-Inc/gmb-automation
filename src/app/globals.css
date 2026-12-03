@@ -148,3 +148,23 @@
     background-image: none;
   }
 }
+
+/* Completion actions under a finished assistant answer: a short fade-up. */
+@keyframes answer-actions-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.answer-actions-in {
+  animation: answer-actions-in 180ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .answer-actions-in {
+    animation: none;
+  }
+}

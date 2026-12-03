@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildAssistantContext } from "@/lib/ads-assistant-context";
-import { generateJson } from "@/lib/gemini";
+import { streamText } from "@/lib/gemini";
+import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
 import { yesterdayIsoEastern } from "@/lib/date-utils";
 import { stringifyError } from "@/lib/leads/sync";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 180;
 
 // The chat's model. gemini-4-hydrogen (Gemini 4, high reasoning by default;
 // $1.50 / $7.50 per 1M tokens — the same as gemini-3.8-flash from Jan 2027)
@@ -31,7 +32,6 @@ const SYSTEM = [
   "Rank and compare across accounts when asked. Quote exact numbers from the data. If something truly isn't in the data, say exactly what is missing in one sentence.",
   "You cannot change anything in Google Ads and never claim to; recommend concrete actions (add as negative, raise or cut budget by $X, fix the call import).",
   "Plain text; '- ' for bullets; no tables, no headings, no markdown bold.",
-  'Return JSON only: {"answer":"..."}',
 ].join(" ");
 
 // The Google Ads assistant (chat on /ads/*): answers questions about the
@@ -56,21 +56,35 @@ export async function POST(req: Request) {
     const prompt = `DATA:\n${data}\n\nCONVERSATION:\n${transcript}`;
     const primary = process.env.ADS_ASSISTANT_GEMINI_MODEL?.trim() || PRIMARY_MODEL;
     let model = primary;
-    let result = await generateJson(SYSTEM, prompt, { model, timeoutMs: 75_000 });
+    let result = await streamText(SYSTEM, prompt, { model, timeoutMs: 100_000 });
     if (!result.ok && primary !== FALLBACK_MODEL) {
       console.warn(`[ads/ask] ${primary} failed, falling back to ${FALLBACK_MODEL}: ${result.error}`);
       model = FALLBACK_MODEL;
-      result = await generateJson(SYSTEM, prompt, { model, timeoutMs: 35_000 });
+      result = await streamText(SYSTEM, prompt, { model, timeoutMs: 60_000 });
     }
     if (!result.ok) return NextResponse.json({ error: `Gemini: ${result.error}` }, { status: 502 });
-    let answer = "";
-    try {
-      answer = String((JSON.parse(result.text) as { answer?: unknown }).answer ?? "").trim();
-    } catch {
-      answer = result.text.trim();
-    }
-    if (!answer) return NextResponse.json({ error: "Empty answer — try rephrasing." }, { status: 502 });
-    return NextResponse.json({ answer, model });
+
+    // Stream the answer's text straight through as it's written.
+    const chunks = result.chunks;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          for await (const text of chunks) controller.enqueue(encoder.encode(text));
+        } catch (err) {
+          controller.enqueue(encoder.encode(`${STREAM_ERROR_MARK}${stringifyError(err)}`));
+        } finally {
+          controller.close();
+        }
+      },
+    });
+    return new Response(body, {
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "x-ads-model": model,
+      },
+    });
   } catch (err) {
     return NextResponse.json({ error: stringifyError(err) }, { status: 500 });
   }

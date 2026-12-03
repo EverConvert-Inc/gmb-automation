@@ -1,14 +1,16 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, MessageCircle, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, MessageCircle, RotateCcw, X } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { fetchJson } from "@/lib/fetch-json";
+import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
 import { cn } from "@/lib/utils";
 
-type Msg = { role: "user" | "assistant"; text: string };
-type Turn = { question: Msg; answer: Msg | null };
+type Question = { role: "user"; text: string };
+type Reply = { role: "assistant"; text: string; status: "streaming" | "complete" | "error"; error?: string };
+type Msg = Question | Reply;
+type Turn = { question: Question; answer: Reply | null; index: number };
 
 // Stages the thinking indicator steps through (it stops on the last one).
 const THINKING_STEPS = ["Reading the accounts…", "Connecting the numbers…", "Thinking it through…", "Forming an answer…"];
@@ -19,6 +21,13 @@ const STARTERS = [
   "Where should we add budget?",
 ];
 
+// Reveal speed for streamed text: at least MIN_CPS characters a second, and
+// faster when text is waiting (a share of the backlog per frame), so the
+// answer flows evenly instead of landing in network-sized bursts and never
+// trails far behind what has arrived.
+const MIN_CPS = 240;
+const BACKLOG_SHARE = 0.18;
+
 // Dollar amounts and percentages read as figures: tabular, a touch heavier.
 function Figures({ text }: { text: string }) {
   const parts = text.split(/(\$\d[\d,]*\d(?:\.\d+)?(?:\/day)?|\$\d(?:\.\d+)?(?:\/day)?|\d+(?:\.\d+)?%)/g);
@@ -26,7 +35,7 @@ function Figures({ text }: { text: string }) {
     <>
       {parts.map((p, i) =>
         i % 2 === 1 ? (
-          <span key={i} className="font-medium tabular-nums text-foreground">
+          <span key={i} className="font-semibold tabular-nums text-foreground">
             {p}
           </span>
         ) : (
@@ -38,14 +47,14 @@ function Figures({ text }: { text: string }) {
 }
 
 // Plain-text answer with "- " bullets. No HTML is ever injected.
-function Answer({ text }: { text: string }) {
+function AnswerText({ text }: { text: string }) {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   return (
-    <div className="space-y-1.5 border-l-2 border-brand/70 pl-3 text-[13.5px] leading-relaxed text-foreground/90">
+    <div className="space-y-2 text-[13.5px] leading-relaxed text-foreground/90">
       {lines.map((l, i) =>
         l.startsWith("- ") ? (
-          <div key={i} className="flex gap-2">
-            <span aria-hidden className="mt-[0.6em] h-1 w-1 shrink-0 rounded-full bg-brand" />
+          <div key={i} className="flex gap-2.5 pl-0.5">
+            <span aria-hidden className="mt-[0.62em] h-1 w-1 shrink-0 rounded-full bg-brand" />
             <span>
               <Figures text={l.slice(2)} />
             </span>
@@ -60,34 +69,49 @@ function Answer({ text }: { text: string }) {
   );
 }
 
+function ActionButton({ onClick, label, children }: { onClick: () => void; label: string; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+    >
+      {children}
+    </button>
+  );
+}
+
 // The Google Ads assistant: chat in the corner of every /ads page. Answers
-// come from the stored dashboard data (see /api/ads/ask); it can't change
+// stream from /api/ads/ask (stored dashboard data + Gemini); it can't change
 // anything in Google Ads. The conversation lives in this tab only.
 //
-// Thread behaviour: the person's question is the scroll anchor — on send it
-// settles at the top of the thread and the answer arrives underneath (the
-// latest turn is given at least a full viewport of height so it can). The
-// view only follows new content while you're at the bottom; scroll up and a
-// "Latest" button brings you back.
+// Thread: the person's question is the scroll anchor — on send it settles at
+// the top and the answer streams in under it (the latest turn is given at
+// least a viewport of height so it can); the view follows the answer only
+// while you're at the bottom, with a "Latest" button otherwise. Copy and
+// Retry appear once an answer is complete.
 export function GoogleAdsAssistant() {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [copied, setCopied] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const atBottomRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const busy = messages.some((m) => m.role === "assistant" && m.status === "streaming");
 
   const turns: Turn[] = [];
-  for (const m of messages) {
-    if (m.role === "user") turns.push({ question: m, answer: null });
+  messages.forEach((m, index) => {
+    if (m.role === "user") turns.push({ question: m, answer: null, index });
     else if (turns.length) turns[turns.length - 1].answer = m;
-  }
+  });
 
-  // Track the viewport's height (the latest turn fills at least that much).
   useLayoutEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -101,43 +125,139 @@ export function GoogleAdsAssistant() {
     if (open) inputRef.current?.focus();
   }, [open]);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   // A new question: settle it at the top of the thread.
-  const lastRole = messages[messages.length - 1]?.role;
+  const questions = messages.filter((m) => m.role === "user").length;
   useEffect(() => {
-    if (lastRole !== "user") return;
+    if (questions === 0) return;
     const vp = viewportRef.current;
     const anchor = anchorRef.current;
     if (vp && anchor) vp.scrollTo({ top: anchor.offsetTop - 12, behavior: "smooth" });
-  }, [messages.length, lastRole]);
+  }, [questions]);
+
+  // While the answer grows, follow it — only if you're at the live edge.
+  const lastText = messages[messages.length - 1]?.text ?? "";
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (vp && atBottomRef.current && busy) vp.scrollTop = vp.scrollHeight;
+  }, [lastText, busy]);
 
   const onScroll = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    setAtBottom(vp.scrollHeight - vp.scrollTop - vp.clientHeight < 24);
+    const bottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 24;
+    atBottomRef.current = bottom;
+    setAtBottom(bottom);
   }, []);
 
-  // `history` is the thread to ask on top of (a retry drops the failed
-  // question first, so it isn't added twice).
+  function patchReply(patch: Partial<Reply>) {
+    setMessages((m) => {
+      const last = m[m.length - 1];
+      if (!last || last.role !== "assistant") return m;
+      return [...m.slice(0, -1), { ...last, ...patch }];
+    });
+  }
+
+  // `history` is the thread to ask on top of (a retry passes the thread
+  // before that question, so nothing is duplicated).
   async function ask(question: string, history: Msg[] = messages) {
     const q = question.trim();
     if (!q || busy) return;
-    const next = [...history, { role: "user" as const, text: q }];
-    setMessages(next);
+    // Only finished answers go back to the model as context.
+    const context = history.filter((m) => m.role === "user" || m.status === "complete");
+    setMessages([...history, { role: "user", text: q }, { role: "assistant", text: "", status: "streaming" }]);
     setInput("");
-    setBusy(true);
-    setError(null);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let received = "";
+    let shown = 0;
+    let streamDone = false;
+    let streamError: string | null = null;
+    let frame = 0;
+    let last = performance.now();
+
+    // Reveal loop: eases the shown text toward what has arrived.
+    const tick = (now: number) => {
+      const dt = Math.min(64, now - last);
+      last = now;
+      const backlog = received.length - shown;
+      if (backlog > 0) {
+        const step = reduce
+          ? backlog
+          : Math.max(Math.ceil((MIN_CPS * dt) / 1000), Math.ceil(backlog * BACKLOG_SHARE));
+        shown = Math.min(received.length, shown + step);
+        patchReply({ text: received.slice(0, shown) });
+      }
+      if (streamDone && shown >= received.length) {
+        patchReply(
+          streamError
+            ? { text: received, status: "error", error: streamError }
+            : received.trim()
+              ? { text: received, status: "complete" }
+              : { text: "", status: "error", error: "Empty answer — try rephrasing." },
+        );
+        inputRef.current?.focus();
+        return;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+
     try {
-      const { answer } = await fetchJson<{ answer: string }>("/api/ads/ask", {
+      const res = await fetch("/api/ads/ask", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: next.slice(-20) }),
+        body: JSON.stringify({
+          messages: [...context, { role: "user", text: q }].slice(-20).map((m) => ({ role: m.role, text: m.text })),
+        }),
+        signal: controller.signal,
       });
-      setMessages((m) => [...m, { role: "assistant", text: answer }]);
+      if (!res.ok || !res.body || !(res.headers.get("content-type") ?? "").startsWith("text/plain")) {
+        const text = await res.text().catch(() => "");
+        let message = `Request failed (${res.status})`;
+        try {
+          message = (JSON.parse(text) as { error?: string }).error ?? message;
+        } catch {
+          if (res.redirected || res.url.includes("/login")) {
+            message = "Your session expired — reload the page to sign in again.";
+          }
+        }
+        throw new Error(message);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+        const cut = received.indexOf(STREAM_ERROR_MARK);
+        if (cut !== -1) {
+          streamError = `The answer was cut off: ${received.slice(cut + STREAM_ERROR_MARK.length)}`;
+          received = received.slice(0, cut);
+          break;
+        }
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (controller.signal.aborted) {
+        cancelAnimationFrame(frame);
+        return;
+      }
+      streamError = e instanceof Error ? e.message : String(e);
     } finally {
-      setBusy(false);
-      inputRef.current?.focus();
+      streamDone = true;
+    }
+  }
+
+  async function copy(text: string, index: number) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(index);
+      setTimeout(() => setCopied((c) => (c === index ? null : c)), 1500);
+    } catch {
+      // Clipboard blocked: the text is on screen to select by hand.
     }
   }
 
@@ -201,9 +321,10 @@ export function GoogleAdsAssistant() {
 
           {turns.map((t, i) => {
             const last = i === turns.length - 1;
+            const a = t.answer;
             return (
               <div
-                key={i}
+                key={t.index}
                 className="space-y-3 py-4"
                 // The latest turn fills the viewport so its question can sit at the top.
                 style={last && viewportHeight ? { minHeight: viewportHeight } : undefined}
@@ -213,26 +334,40 @@ export function GoogleAdsAssistant() {
                     {t.question.text}
                   </div>
                 </div>
-                {t.answer ? (
-                  <Answer text={t.answer.text} />
-                ) : last && busy ? (
-                  <div className="border-l-2 border-brand/40 pl-3 text-[13.5px]">
-                    <ThinkingShimmer phrases={THINKING_STEPS} />
+
+                {a && (
+                  <div aria-live="polite" aria-busy={a.status === "streaming"}>
+                    {a.status === "streaming" && !a.text ? (
+                      <div className="text-[13.5px]">
+                        <ThinkingShimmer phrases={THINKING_STEPS} />
+                      </div>
+                    ) : (
+                      a.text && <AnswerText text={a.text} />
+                    )}
+                    {a.status === "error" && (
+                      <p className="mt-2 text-[13px] text-red-700 dark:text-red-400">{a.error}</p>
+                    )}
+                    {a.status !== "streaming" && (
+                      <div className="answer-actions-in -ml-1.5 mt-2 flex items-center gap-0.5">
+                        {a.status === "complete" && (
+                          <ActionButton onClick={() => void copy(a.text, t.index)} label="Copy answer">
+                            {copied === t.index ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copied === t.index ? "Copied" : "Copy"}
+                          </ActionButton>
+                        )}
+                        {last && (
+                          <ActionButton
+                            onClick={() => void ask(t.question.text, messages.slice(0, t.index))}
+                            label="Retry answer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {a.status === "error" ? "Try again" : "Retry"}
+                          </ActionButton>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ) : last && error ? (
-                  <div className="border-l-2 border-red-500/60 pl-3 text-[13px] text-red-700 dark:text-red-400">
-                    {error}{" "}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void ask(t.question.text, messages[messages.length - 1]?.role === "user" ? messages.slice(0, -1) : messages)
-                      }
-                      className="underline"
-                    >
-                      Try again
-                    </button>
-                  </div>
-                ) : null}
+                )}
               </div>
             );
           })}
@@ -291,5 +426,4 @@ export function GoogleAdsAssistant() {
       </form>
     </div>
   );
-
 }
