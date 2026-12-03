@@ -7,6 +7,7 @@ const account = (name: string, flagged: boolean) =>
     clientId: name,
     name,
     spendYesterday: 290,
+    spendUsual: 280,
     spend7: 2000,
     spendPrior7: 1900,
     conv7: 6,
@@ -14,6 +15,7 @@ const account = (name: string, flagged: boolean) =>
     cost30: 9000,
     conv30: 50,
     calls7: 9,
+    callsPrior7: 9,
     signed7: 1,
     searchTermsSynced: true,
     scale: null,
@@ -33,9 +35,9 @@ describe("briefToSlack", () => {
 
   it("headlines the day and totals, lists only flagged accounts, counts the quiet ones", () => {
     expect(json).toContain("Google Ads morning brief — Wed, Dec 2");
-    expect(json).toContain("Spent $580 yesterday, $4,000 in 7 days");
+    expect(json).toContain("2 accounts spent $580 yesterday and $4,000 this week for 18 calls. 1 needs something.");
     expect(json).toContain("*Atlanta*");
-    expect(json).toContain(":red_circle: Pause: “free lawyer”");
+    expect(json).toContain(":large_orange_circle: Add as negatives: “free lawyer”");
     expect(json).not.toContain("*Quiet Co*");
     expect(json).toContain("1 account with nothing flagged");
     expect(json).toContain("https://gmb-automation.vercel.app/ads/brief|Open the brief");

@@ -31,7 +31,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
   const fromPrior = addDays(through, -(BRIEF.windowDays * 2 - 1));
   const from30 = addDays(through, -(BRIEF.baselineDays - 1));
 
-  const [clients, daily, campaigns, terms, coverage, callQuality, health] = await Promise.all([
+  const [clients, daily, campaigns, terms, coverage, callQuality, callQualityPrior, health] = await Promise.all([
     db
       .select({ id: ppcClients.id, name: ppcClients.name, callrailCompanyId: ppcClients.callrailCompanyId })
       .from(ppcClients)
@@ -99,6 +99,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       )
       .groupBy(ppcSearchCampaignsDaily.ppcClientId),
     getCallQualityByClientReport({ from: from7, to: through }),
+    getCallQualityByClientReport({ from: fromPrior, to: addDays(from7, -1) }),
     getAccountHealthOverview(through),
   ]);
 
@@ -131,9 +132,9 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
   }
   const coverageBy = new Map(coverage.map((c) => [c.clientId, n(c.days)]));
   const opportunityBy = new Map(health.rows.map((r) => [r.id, r.triage.opportunity]));
-  const callsFor = (id: string, field: "firstTimeCalls" | "real") =>
+  const callsFor = (id: string, field: "firstTimeCalls" | "real", report = callQuality) =>
     (["PPC", "PMax"] as const).reduce(
-      (sum, ch) => sum + (callQuality.clients[ch]?.find((r) => r.clientId === id)?.[field] ?? 0),
+      (sum, ch) => sum + (report.clients[ch]?.find((r) => r.clientId === id)?.[field] ?? 0),
       0,
     );
 
@@ -145,6 +146,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       clientId: c.id,
       name: c.name,
       spendYesterday: sum(through, through, "cost"),
+      spendUsual: sum(addDays(through, -BRIEF.windowDays), addDays(through, -1), "cost") / BRIEF.windowDays,
       spend7: sum(from7, through, "cost"),
       spendPrior7: sum(fromPrior, addDays(from7, -1), "cost"),
       conv7: sum(from7, through, "conversions"),
@@ -152,6 +154,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       cost30: sum(from30, through, "cost"),
       conv30: sum(from30, through, "conversions"),
       calls7: c.callrailCompanyId ? callsFor(c.id, "firstTimeCalls") : null,
+      callsPrior7: c.callrailCompanyId ? callsFor(c.id, "firstTimeCalls", callQualityPrior) : null,
       signed7: c.callrailCompanyId ? callsFor(c.id, "real") : null,
       candidates: candidatesBy.get(c.id) ?? [],
       searchTermsSynced: (coverageBy.get(c.id) ?? 0) >= BRIEF.windowDays,

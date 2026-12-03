@@ -1,35 +1,44 @@
-// Morning brief (/ads/brief): per Google Ads account, what was spent, what
-// came of it, and — one line each — what to pause, what's getting more
-// expensive, and what to scale. Pure rules; the data is gathered in
+// Morning brief (/ads/brief): per Google Ads account, what needs doing this
+// morning and why, one line each. Pure rules; the data is gathered in
 // queries-ads-morning-brief.ts. Read-only like everything here: the brief
 // suggests, it never changes anything in Google Ads.
 //
-// Why these rules and not "an ad that spent $500 yesterday with no leads":
-//   - Fixed dollars don't fit a portfolio where a whole account spends
-//     $290/day. "Wasted" is relative to each account's own cost per lead.
-//   - In Search, ads in one ad group share the same traffic — pausing one
-//     moves its clicks to another. Money is wasted per search term and per
-//     campaign, so that's what's flagged.
-//   - Law-firm accounts get a lead or two a week, and Google credits
-//     conversions back to the click date for days. A one-day window is mostly
-//     zeros; seven days is the shortest that means anything.
-//   - A cost-per-lead change on a handful of leads is noise (2 leads -> 1
-//     doubles it), so it's only judged on enough leads in both weeks.
+// Built on what live accounts actually look like (first version, 2026-12-03):
+//   - Calls are the leads. Several accounts record a fraction of their
+//     CallRail calls as Google conversions (0.5 conversions vs 10 calls), so
+//     judging campaigns on Google conversions told people to pause campaigns
+//     that were producing calls. When Google's count is far below the calls,
+//     that tracking gap IS the finding, and nothing is judged on Google
+//     conversions for that account.
+//   - Never "pause a campaign": the actionable unit is a search term to add
+//     as a negative. Campaigns without conversions are shown for review.
+//   - The best daily signal at law-firm volume is spend against the
+//     account's own usual day — a spend stop (billing, disapprovals, a cut
+//     budget) or a spike — not yesterday's leads, which are mostly zero.
+//   - Thresholds are relative to each account (its cost per lead, its usual
+//     day), never fixed dollars.
 
 export const BRIEF = {
   windowDays: 7,
-  // Pause: spent at least this many times the account's cost per lead with
-  // no conversion in the window.
+  // Tracking gap: Google conversions below this share of CallRail calls,
+  // on at least this many calls.
+  trackingShare: 0.5,
+  trackingMinCalls: 3,
+  // Spend vs the account's usual day (average of the 7 days before).
+  spikeMultiple: 1.6,
+  spikeMinDollars: 50,
+  dropShare: 0.3,
+  dropMinUsual: 30,
+  // Negatives / campaigns: spent at least this many times the account's cost
+  // per lead (last 30 days, needs enough conversions) with none in 7 days.
   pauseMultiple: 2,
-  // The account's cost per lead baseline: last 30 days, needs this many
-  // conversions to be a baseline at all.
   baselineDays: 30,
   baselineMinConversions: 3,
-  // Cost per lead up: at least this much week over week, on at least this
-  // many conversions in each week.
-  cplRiseShare: 0.3,
-  cplMinConversions: 5,
-  maxPauseItems: 5,
+  // Getting more expensive: cost per lead up this much week over week, on at
+  // least this many leads in each week.
+  costRiseShare: 0.3,
+  costMinLeads: 5,
+  maxItems: 5,
 };
 
 export type BriefCandidate = {
@@ -46,6 +55,7 @@ export type BriefInputs = {
   clientId: string;
   name: string;
   spendYesterday: number;
+  spendUsual: number; // average daily spend over the 7 days before yesterday
   spend7: number;
   spendPrior7: number;
   conv7: number; // Google Ads conversions
@@ -53,96 +63,154 @@ export type BriefInputs = {
   cost30: number;
   conv30: number;
   calls7: number | null; // CallRail first-time calls, PPC + PMax; null = no CallRail
+  callsPrior7: number | null;
   signed7: number | null; // CallRail signed cases, PPC + PMax
   candidates: BriefCandidate[]; // terms and campaigns with spend and no conversion in the window
   searchTermsSynced: boolean; // the window's search terms are fully synced
   scale: string | null; // from the account-health triage's opportunity
 };
 
-export type BriefLine = { text: string; dollars: number };
+export type BriefItemKind = "tracking" | "spend" | "negative" | "campaign" | "cost" | "scale";
+export type BriefItem = { kind: BriefItemKind; text: string; dollars: number };
 
 export type AccountBrief = {
   clientId: string;
   name: string;
   spendYesterday: number;
+  spendUsual: number;
   spend7: number;
   conv7: number;
   calls7: number | null;
   signed7: number | null;
-  costPerLead: number | null; // baseline used for "pause"
-  pause: BriefLine[];
-  costUp: BriefLine | null;
-  scale: string | null;
+  costPerLead: number | null; // Google-conversion baseline, when it can be trusted
+  items: BriefItem[];
   notes: string[];
-  // Dollars the brief puts in front of you — for ordering accounts.
+  // How urgent: tracking gaps and spend stops first, then dollars at stake.
+  urgency: number;
   atStake: number;
 };
 
+// Section headings, in display order.
+export const BRIEF_SECTIONS: Array<{ kind: BriefItemKind; title: string; tone: "red" | "amber" | "green" | "muted" }> = [
+  { kind: "tracking", title: "Fix first", tone: "red" },
+  { kind: "spend", title: "Spend changed", tone: "red" },
+  { kind: "negative", title: "Add as negatives", tone: "amber" },
+  { kind: "campaign", title: "No conversions this week", tone: "muted" },
+  { kind: "cost", title: "Getting more expensive", tone: "amber" },
+  { kind: "scale", title: "Room to scale", tone: "green" },
+];
+
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const conv = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(Math.round(n)) : n.toFixed(1));
+const plural = (n: number, one: string, many = `${one}s`) => `${conv(n)} ${n === 1 ? one : many}`;
 
 export function buildBrief(i: BriefInputs): AccountBrief {
+  const items: BriefItem[] = [];
   const notes: string[] = [];
-  const baseline = i.conv30 >= BRIEF.baselineMinConversions && i.conv30 > 0 ? i.cost30 / i.conv30 : null;
 
-  const pause: BriefLine[] = [];
+  // 1. Tracking gap: Google is missing most of the leads CallRail sees.
+  const trackingGap =
+    i.calls7 !== null && i.calls7 >= BRIEF.trackingMinCalls && i.conv7 < i.calls7 * BRIEF.trackingShare;
+  if (trackingGap) {
+    items.push({
+      kind: "tracking",
+      text: `Google Ads recorded ${plural(i.conv7, "conversion")} against ${plural(i.calls7 ?? 0, "call")} in CallRail this week — calls aren't reaching Google, so Smart Bidding and these numbers can't see most leads. Check the conversion setup (Reconciliation).`,
+      dollars: i.spend7,
+    });
+  } else if (i.calls7 === null && i.spend7 > 0 && i.conv30 === 0) {
+    items.push({
+      kind: "tracking",
+      text: `${usd(i.spend7)} this week and no Google conversion in ${BRIEF.baselineDays} days, with no CallRail linked — check conversion tracking.`,
+      dollars: i.spend7,
+    });
+  }
+
+  // 2. Spend against the account's usual day.
+  if (i.spendUsual >= BRIEF.dropMinUsual && i.spendYesterday <= i.spendUsual * BRIEF.dropShare) {
+    items.push({
+      kind: "spend",
+      text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — check billing, disapprovals or a paused campaign.`,
+      dollars: i.spendUsual - i.spendYesterday,
+    });
+  } else if (
+    i.spendUsual > 0 &&
+    i.spendYesterday >= i.spendUsual * BRIEF.spikeMultiple &&
+    i.spendYesterday - i.spendUsual >= BRIEF.spikeMinDollars
+  ) {
+    items.push({
+      kind: "spend",
+      text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — a budget change or a broad new match?`,
+      dollars: i.spendYesterday - i.spendUsual,
+    });
+  }
+
+  // 3 & 4. Negatives and zero-conversion campaigns — only when Google's
+  // conversions can be trusted for this account.
+  const baseline =
+    !trackingGap && i.conv30 >= BRIEF.baselineMinConversions ? i.cost30 / i.conv30 : null;
   if (baseline !== null) {
     const bar = baseline * BRIEF.pauseMultiple;
-    const over = i.candidates
-      .filter((c) => c.conversions === 0 && c.cost >= bar)
-      .filter((c) => c.kind === "campaign" || i.searchTermsSynced)
-      .sort((a, b) => b.cost - a.cost)
-      .slice(0, BRIEF.maxPauseItems);
-    for (const c of over) {
-      const yesterday = c.costYesterday > 0 ? ` (${usd(c.costYesterday)} yesterday)` : "";
-      pause.push({
-        text: `${c.kind === "search term" ? `“${c.name}”` : c.name} · ${c.context} — ${usd(c.cost)} in ${BRIEF.windowDays} days${yesterday}, ${c.clicks} clicks, 0 conversions; over ${BRIEF.pauseMultiple}× your ${usd(baseline)} cost per lead.`,
+    const over = i.candidates.filter((c) => c.conversions === 0 && c.cost >= bar).sort((a, b) => b.cost - a.cost);
+    const terms = i.searchTermsSynced ? over.filter((c) => c.kind === "search term").slice(0, BRIEF.maxItems) : [];
+    for (const t of terms) {
+      items.push({
+        kind: "negative",
+        text: `“${t.name}” (${t.context}) — ${usd(t.cost)} this week, ${plural(t.clicks, "click")}, no conversions; your cost per lead is ${usd(baseline)}.`,
+        dollars: t.cost,
+      });
+    }
+    for (const c of over.filter((x) => x.kind === "campaign").slice(0, BRIEF.maxItems)) {
+      items.push({
+        kind: "campaign",
+        text: `${c.name} (${c.context}) — ${usd(c.cost)} this week, ${plural(c.clicks, "click")}, no Google conversions.`,
         dollars: c.cost,
       });
     }
-    if (!i.searchTermsSynced) notes.push("Search terms for the last 7 days aren't fully synced yet, so only campaigns were checked.");
-  } else if (i.spend7 > 0 && i.conv30 === 0) {
-    pause.push({
-      text: `The whole account: ${usd(i.spend7)} in ${BRIEF.windowDays} days and no conversion in ${BRIEF.baselineDays} days — check tracking before anything else.`,
-      dollars: i.spend7,
-    });
-  } else if (i.spend7 > 0) {
-    notes.push(`Too few conversions in ${BRIEF.baselineDays} days (${conv(i.conv30)}) for a cost-per-lead baseline, so nothing is flagged to pause.`);
+    if (!i.searchTermsSynced) notes.push("This week's search terms aren't fully synced yet, so no negatives were suggested.");
+  } else if (!trackingGap && i.spend7 > 0 && i.conv30 > 0) {
+    notes.push(`Only ${plural(i.conv30, "Google conversion")} in ${BRIEF.baselineDays} days — too few to judge search terms or campaigns.`);
   }
 
-  let costUp: BriefLine | null = null;
-  if (i.conv7 >= BRIEF.cplMinConversions && i.convPrior7 >= BRIEF.cplMinConversions) {
-    const now = i.spend7 / i.conv7;
-    const before = i.spendPrior7 / i.convPrior7;
+  // 5. Cost per lead, week over week — on calls when CallRail is linked
+  // (they're the leads), else on Google conversions.
+  const useCalls = i.calls7 !== null && i.callsPrior7 !== null;
+  const leadsNow = useCalls ? (i.calls7 ?? 0) : i.conv7;
+  const leadsBefore = useCalls ? (i.callsPrior7 ?? 0) : i.convPrior7;
+  if (leadsNow >= BRIEF.costMinLeads && leadsBefore >= BRIEF.costMinLeads) {
+    const now = i.spend7 / leadsNow;
+    const before = i.spendPrior7 / leadsBefore;
     const rise = before > 0 ? now / before - 1 : 0;
-    if (rise >= BRIEF.cplRiseShare) {
-      costUp = {
-        text: `Cost per lead up ${Math.round(rise * 100)}% this week: ${usd(now)} vs ${usd(before)} (${conv(i.conv7)} vs ${conv(i.convPrior7)} conversions).`,
-        dollars: (now - before) * i.conv7,
-      };
+    if (rise >= BRIEF.costRiseShare) {
+      const unit = useCalls ? "call" : "conversion";
+      items.push({
+        kind: "cost",
+        text: `Cost per ${unit} up ${Math.round(rise * 100)}% this week: ${usd(now)} vs ${usd(before)} (${plural(leadsNow, unit)} vs ${conv(leadsBefore)}).`,
+        dollars: (now - before) * leadsNow,
+      });
     }
   }
 
+  // 6. Scale — never alongside a tracking gap: it can't be read straight.
+  if (i.scale && !trackingGap) items.push({ kind: "scale", text: i.scale, dollars: 0 });
+
+  const urgency = items.some((x) => x.kind === "tracking" || x.kind === "spend") ? 0 : items.some((x) => x.kind !== "scale") ? 1 : items.length ? 2 : 3;
   return {
     clientId: i.clientId,
     name: i.name,
     spendYesterday: i.spendYesterday,
+    spendUsual: i.spendUsual,
     spend7: i.spend7,
     conv7: i.conv7,
     calls7: i.calls7,
     signed7: i.signed7,
     costPerLead: baseline,
-    pause,
-    costUp,
-    scale: i.scale,
+    items,
     notes,
-    atStake: pause.reduce((n, p) => n + p.dollars, 0) + (costUp?.dollars ?? 0),
+    urgency,
+    atStake: items.reduce((n, x) => n + x.dollars, 0),
   };
 }
 
-// Accounts with something to act on first (most dollars at stake), then the
-// ones with only a scale signal, then the quiet ones by spend.
 export function orderBriefs(briefs: AccountBrief[]): AccountBrief[] {
-  const rank = (b: AccountBrief) => (b.pause.length > 0 || b.costUp ? 0 : b.scale ? 1 : 2);
-  return [...briefs].sort((a, b) => rank(a) - rank(b) || b.atStake - a.atStake || b.spend7 - a.spend7);
+  return [...briefs].sort((a, b) => a.urgency - b.urgency || b.atStake - a.atStake || b.spend7 - a.spend7);
 }

@@ -1,4 +1,7 @@
 import type { MorningBrief } from "./queries-ads-morning-brief";
+import { BRIEF_SECTIONS } from "./ads-morning-brief";
+
+const EMOJI = { red: ":red_circle:", amber: ":large_orange_circle:", green: ":large_green_circle:", muted: ":white_circle:" };
 
 // The morning brief as a Slack message (incoming-webhook Block Kit). Pure.
 // Only accounts with something to act on get a block; the quiet ones are
@@ -21,10 +24,10 @@ function day(iso: string): string {
 }
 
 export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; blocks: unknown[] } {
-  const active = b.accounts.filter((a) => a.pause.length > 0 || a.costUp || a.scale);
+  const active = b.accounts.filter((a) => a.items.length > 0);
   const quiet = b.accounts.length - active.length;
   const link = `${appUrl.replace(/\/$/, "")}/ads/brief`;
-  const summary = `Spent ${usd(b.totals.spendYesterday)} yesterday, ${usd(b.totals.spend7)} in 7 days · ${conv(b.totals.conv7)} conversions · ${b.totals.calls7} calls · ${b.totals.signed7} signed`;
+  const summary = `${b.accounts.length} accounts spent ${usd(b.totals.spendYesterday)} yesterday and ${usd(b.totals.spend7)} this week for ${b.totals.calls7} calls. ${active.length} need${active.length === 1 ? "s" : ""} something.`;
 
   const blocks: unknown[] = [
     { type: "header", text: { type: "plain_text", text: `Google Ads morning brief — ${day(b.through)}` } },
@@ -34,10 +37,10 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
 
   for (const a of active.slice(0, MAX_ACCOUNT_BLOCKS)) {
     const lines = [
-      `*${a.name}* — yesterday ${usd(a.spendYesterday)} · 7 days ${usd(a.spend7)} · ${conv(a.conv7)} conv${a.signed7 !== null ? ` · ${a.signed7} signed` : ""}`,
-      ...a.pause.map((p) => `:red_circle: Pause: ${p.text}`),
-      ...(a.costUp ? [`:large_orange_circle: ${a.costUp.text}`] : []),
-      ...(a.scale ? [`:large_green_circle: Scale: ${a.scale}`] : []),
+      `*${a.name}* — yesterday ${usd(a.spendYesterday)} (usual ${usd(a.spendUsual)}) · 7 days ${usd(a.spend7)}${a.calls7 !== null ? ` · ${a.calls7} calls` : ""} · ${conv(a.conv7)} Google conv`,
+      ...BRIEF_SECTIONS.flatMap((sec) =>
+        a.items.filter((x) => x.kind === sec.kind).map((x) => `${EMOJI[sec.tone]} ${sec.title}: ${x.text}`),
+      ),
     ];
     let text = lines.join("\n");
     if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}…`;

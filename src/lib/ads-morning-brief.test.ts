@@ -5,76 +5,97 @@ const base = (over: Partial<BriefInputs> = {}): BriefInputs => ({
   clientId: "c",
   name: "Atlanta Accident Lawyers",
   spendYesterday: 290,
+  spendUsual: 280,
   spend7: 2000,
-  spendPrior7: 1800,
-  conv7: 6,
-  convPrior7: 6,
+  spendPrior7: 1900,
+  conv7: 8,
+  convPrior7: 8,
   cost30: 9000,
   conv30: 50, // $180 cost per lead
-  calls7: 9,
-  signed7: 1,
+  calls7: 10,
+  callsPrior7: 10,
+  signed7: 0,
   candidates: [],
   searchTermsSynced: true,
   scale: null,
   ...over,
 });
 
-const term = (name: string, cost: number, conversions = 0, costYesterday = 0) => ({
+const term = (name: string, cost: number, conversions = 0) => ({
   kind: "search term" as const,
   name,
   context: "Kennesaw Map 1123",
   cost,
-  costYesterday,
+  costYesterday: 0,
   clicks: 9,
   conversions,
 });
+const campaign = (name: string, cost: number) => ({ ...term(name, cost), kind: "campaign" as const, context: "Search" });
+const kinds = (b: ReturnType<typeof buildBrief>) => b.items.map((x) => x.kind);
 
-describe("pause", () => {
-  it("flags terms that spent 2× the account's cost per lead with no conversion", () => {
-    const b = buildBrief(base({ candidates: [term("free lawyer near me", 412, 0, 96), term("cheap", 300), term("ok", 500, 1)] }));
-    expect(b.costPerLead).toBe(180);
-    expect(b.pause.map((p) => p.dollars)).toEqual([412]);
-    expect(b.pause[0].text).toBe(
-      "“free lawyer near me” · Kennesaw Map 1123 — $412 in 7 days ($96 yesterday), 9 clicks, 0 conversions; over 2× your $180 cost per lead.",
+describe("the screenshot cases", () => {
+  it("McDougall: 0.5 conversions vs 10 calls is a tracking gap, and no campaign is flagged on Google conversions", () => {
+    const b = buildBrief(
+      base({ conv7: 0.5, calls7: 10, conv30: 43, candidates: [campaign("Greenville Map", 194), campaign("PM Maps All", 300)] }),
     );
+    expect(kinds(b)).toEqual(["tracking"]);
+    expect(b.items[0].text).toMatch(/^Google Ads recorded 0\.5 conversions against 10 calls in CallRail this week/);
+    expect(b.costPerLead).toBeNull();
   });
 
-  it("doesn't judge terms when the window isn't fully synced, but still checks campaigns", () => {
-    const camp = { ...term("Brand", 900), kind: "campaign" as const, context: "Search" };
-    const b = buildBrief(base({ searchTermsSynced: false, candidates: [term("x", 900), camp] }));
-    expect(b.pause.map((p) => p.dollars)).toEqual([900]);
-    expect(b.pause[0].text.startsWith("Brand · Search")).toBe(true);
-    expect(b.notes[0]).toMatch(/aren't fully synced/);
-  });
-
-  it("flags the whole account when nothing converted in 30 days", () => {
-    const b = buildBrief(base({ conv30: 0, cost30: 8000, conv7: 0, convPrior7: 0 }));
-    expect(b.pause[0].text).toMatch(/^The whole account: \$2,000 in 7 days and no conversion in 30 days/);
-  });
-
-  it("stays quiet without a baseline rather than guessing", () => {
-    const b = buildBrief(base({ conv30: 2, candidates: [term("x", 5000)] }));
-    expect(b.pause).toEqual([]);
-    expect(b.notes[0]).toMatch(/Too few conversions/);
+  it("GMV: no conversions but calls — tracking, never 'pause the account' next to 'scale'", () => {
+    const b = buildBrief(base({ conv7: 0, conv30: 0, calls7: 4, scale: "Budget-limited (62% lost)" }));
+    expect(kinds(b)).toEqual(["tracking"]);
   });
 });
 
-describe("cost per lead up", () => {
-  it("flags a 30%+ rise on enough conversions in both weeks", () => {
-    const b = buildBrief(base({ spend7: 2100, conv7: 7, spendPrior7: 1500, convPrior7: 7 }));
-    expect(b.costUp?.text).toBe("Cost per lead up 40% this week: $300 vs $214 (7 vs 7 conversions).");
+describe("spend against the usual day", () => {
+  it("flags a stop", () => {
+    const b = buildBrief(base({ spendYesterday: 12, spendUsual: 150 }));
+    expect(b.items[0]).toMatchObject({ kind: "spend" });
+    expect(b.items[0].text).toBe("Spent $12 yesterday against a usual $150/day — check billing, disapprovals or a paused campaign.");
   });
-  it("ignores a rise on a handful of conversions", () => {
-    expect(buildBrief(base({ spend7: 2000, conv7: 1, spendPrior7: 1000, convPrior7: 2 })).costUp).toBeNull();
+  it("flags a spike", () => {
+    expect(kinds(buildBrief(base({ spendYesterday: 520, spendUsual: 150 })))).toEqual(["spend"]);
+  });
+  it("ignores normal days and tiny accounts", () => {
+    expect(kinds(buildBrief(base({ spendYesterday: 260, spendUsual: 280 })))).toEqual([]);
+    expect(kinds(buildBrief(base({ spendYesterday: 2, spendUsual: 20, calls7: 0, conv7: 0, conv30: 5 })))).toEqual([]);
+  });
+});
+
+describe("negatives and campaigns (tracking OK)", () => {
+  it("suggests terms as negatives and lists campaigns for review, never pause", () => {
+    const b = buildBrief(base({ candidates: [term("free lawyer near me", 412), term("ok", 500, 1), campaign("Greenville Map", 400)] }));
+    expect(kinds(b)).toEqual(["negative", "campaign"]);
+    expect(b.items[0].text).toBe("“free lawyer near me” (Kennesaw Map 1123) — $412 this week, 9 clicks, no conversions; your cost per lead is $180.");
+    expect(b.items.some((x) => /pause/i.test(x.text))).toBe(false);
+  });
+  it("no negatives when the week's terms aren't fully synced", () => {
+    const b = buildBrief(base({ searchTermsSynced: false, candidates: [term("x", 900)] }));
+    expect(kinds(b)).toEqual([]);
+    expect(b.notes[0]).toMatch(/aren't fully synced/);
+  });
+});
+
+describe("getting more expensive", () => {
+  it("judges cost per call when CallRail is linked", () => {
+    const b = buildBrief(base({ spend7: 2100, calls7: 7, spendPrior7: 1500, callsPrior7: 7 }));
+    expect(b.items.find((x) => x.kind === "cost")?.text).toBe("Cost per call up 40% this week: $300 vs $214 (7 calls vs 7).");
+  });
+  it("falls back to Google conversions without CallRail, and ignores thin weeks", () => {
+    const noCallrail = base({ calls7: null, callsPrior7: null, spend7: 2100, conv7: 7, spendPrior7: 1500, convPrior7: 7 });
+    expect(buildBrief(noCallrail).items.find((x) => x.kind === "cost")?.text).toMatch(/^Cost per conversion up 40%/);
+    expect(buildBrief(base({ spend7: 2000, calls7: 2, spendPrior7: 1000, callsPrior7: 6 })).items.find((x) => x.kind === "cost")).toBeUndefined();
   });
 });
 
 describe("orderBriefs", () => {
-  it("puts accounts with something to act on first, by dollars at stake", () => {
+  it("urgent (tracking / spend) first, then by dollars, quiet last", () => {
     const quiet = buildBrief(base({ clientId: "q", spend7: 9000, spendPrior7: 9000 }));
     const scale = buildBrief(base({ clientId: "s", scale: "Budget-limited" }));
-    const small = buildBrief(base({ clientId: "p1", candidates: [term("a", 400)] }));
-    const big = buildBrief(base({ clientId: "p2", candidates: [term("b", 900)] }));
-    expect(orderBriefs([quiet, scale, small, big]).map((b) => b.clientId)).toEqual(["p2", "p1", "s", "q"]);
+    const negative = buildBrief(base({ clientId: "n", candidates: [term("a", 900)] }));
+    const tracking = buildBrief(base({ clientId: "t", conv7: 0, calls7: 8 }));
+    expect(orderBriefs([quiet, scale, negative, tracking]).map((b) => b.clientId)).toEqual(["t", "n", "s", "q"]);
   });
 });
