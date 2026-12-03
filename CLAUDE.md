@@ -202,6 +202,11 @@ classification. A non-match falls back to tracker-name classification.
   `ads-morning-brief` (13:00 UTC) via `ADS_BRIEF_SLACK_WEBHOOK_URL`. Headline suggestions
   (`src/lib/ads-headlines.ts`, Gemini) are drafts re-checked for length and bar-rule
   claims; nothing is ever written to Google Ads.
+- **Assistant chat** (every `/ads/*` page, `src/app/ads/layout.tsx` →
+  `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in
+  `src/lib/ads-assistant-context.ts` (campaigns 30d vs prior 30d, 14 days of daily
+  spend, top search terms, CallRail calls/signed, account health, the brief). Aggregates
+  only — never call recordings, transcripts or caller details. Read-only.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change
