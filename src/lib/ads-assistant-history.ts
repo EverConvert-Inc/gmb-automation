@@ -1,6 +1,9 @@
-// Saved conversations for the Google Ads assistant chat — kept in the
-// browser's localStorage, so they survive a refresh and can be reopened, on
-// this browser only (no server copy). Pure helpers; the chat does the I/O.
+// Saved conversations for the Google Ads assistant chat. They live in the
+// database per signed-in user (ads_assistant_threads, see
+// queries-ads-assistant-threads.ts). This file is the pure part: message
+// types, titles, times, and marking an answer that never finished. The
+// localStorage shape (HISTORY_KEY / parseHistory) is kept only to move chats
+// saved by the first, browser-only version into the user's account once.
 
 export type SavedQuestion = { role: "user"; text: string };
 export type SavedReply = { role: "assistant"; text: string; status: "streaming" | "complete" | "error"; error?: string };
@@ -17,10 +20,19 @@ export type Thread = {
 export type History = { threads: Thread[]; activeId: string | null };
 
 export const HISTORY_KEY = "ads-assistant:v1";
-export const MAX_THREADS = 30;
 const TITLE_MAX = 60;
 
 export const EMPTY_HISTORY: History = { threads: [], activeId: null };
+
+// An answer still "streaming" in a saved thread was cut off (refresh, closed
+// tab, switched chat) — show it as interrupted, with Try again.
+export function normalizeMessages(messages: SavedMsg[]): SavedMsg[] {
+  return messages.map((m) =>
+    m.role === "assistant" && m.status === "streaming"
+      ? { ...m, status: "error", error: "Interrupted — the answer didn't finish." }
+      : m,
+  );
+}
 
 export function titleFrom(question: string): string {
   const q = question.trim().replace(/\s+/g, " ");
@@ -51,23 +63,6 @@ export function parseHistory(raw: string | null): History {
   } catch {
     return EMPTY_HISTORY;
   }
-}
-
-// Saves a thread's messages (creating it on its first question), newest
-// first, keeping at most MAX_THREADS.
-export function upsertThread(h: History, id: string, messages: SavedMsg[], now: number): History {
-  if (messages.length === 0) return h;
-  const existing = h.threads.find((t) => t.id === id);
-  const firstQuestion = messages.find((m) => m.role === "user")?.text ?? "Untitled";
-  const thread: Thread = existing
-    ? { ...existing, messages, updatedAt: now }
-    : { id, title: titleFrom(firstQuestion), createdAt: now, updatedAt: now, messages };
-  const others = h.threads.filter((t) => t.id !== id);
-  return { threads: [thread, ...others].slice(0, MAX_THREADS), activeId: id };
-}
-
-export function deleteThread(h: History, id: string): History {
-  return { threads: h.threads.filter((t) => t.id !== id), activeId: h.activeId === id ? null : h.activeId };
 }
 
 // "Just now", "12 min ago", "3 h ago", "Yesterday", "Nov 28".

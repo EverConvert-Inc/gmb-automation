@@ -5,15 +5,8 @@ import { ArrowDown, ArrowUp, Check, Copy, History as HistoryIcon, MessageCircle,
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
-import {
-  deleteThread,
-  EMPTY_HISTORY,
-  HISTORY_KEY,
-  parseHistory,
-  relativeTime,
-  upsertThread,
-  type History,
-} from "@/lib/ads-assistant-history";
+import { HISTORY_KEY, normalizeMessages, parseHistory, relativeTime, type SavedMsg } from "@/lib/ads-assistant-history";
+import type { ThreadSummary } from "@/lib/queries-ads-assistant-threads";
 import { cn } from "@/lib/utils";
 
 type Question = { role: "user"; text: string };
@@ -21,10 +14,11 @@ type Reply = { role: "assistant"; text: string; status: "streaming" | "complete"
 type Msg = Question | Reply;
 type Phase = "closed" | "open" | "closing";
 
-const OPEN_KEY = "ads-assistant:open"; // sessionStorage: reopen after a refresh
+// sessionStorage: reopen the panel, and the chat that was showing, after a refresh.
+const STATE_KEY = "ads-assistant:state";
 const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `t${Date.now()}`);
 
-// localStorage can be missing or full (private windows); history is a nicety.
+// Browser storage can be missing or full (private windows) — never fatal.
 function readStorage(storage: "local" | "session", key: string): string | null {
   try {
     return (storage === "local" ? window.localStorage : window.sessionStorage).getItem(key);
@@ -127,7 +121,8 @@ export function GoogleAdsAssistant() {
   const open = phase !== "closed";
   const [view, setView] = useState<"chat" | "history">("chat");
   const [messages, setMessages] = useState<Msg[]>([]);
-  const [history, setHistory] = useState<History>(EMPTY_HISTORY);
+  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
+  const [threadsError, setThreadsError] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string>("");
   const [input, setInput] = useState("");
   const [atBottom, setAtBottom] = useState(true);
@@ -162,83 +157,126 @@ export function GoogleAdsAssistant() {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Restore saved chats (this browser only) and whether the panel was open.
-  useEffect(() => {
-    const h = parseHistory(readStorage("local", HISTORY_KEY));
-    setHistory(h);
-    const active = h.threads.find((t) => t.id === h.activeId);
-    if (active) {
-      setThreadId(active.id);
-      setMessages(active.messages);
-    } else {
-      setThreadId(newId());
-    }
-    if (readStorage("session", OPEN_KEY) === "1") setPhase("open");
+  // Chats are saved to the signed-in user's account (/api/ads/assistant/threads).
+  const saveThreadRemote = useCallback((id: string, msgs: Msg[]) => {
+    if (!id || msgs.length === 0) return;
+    void fetch(`/api/ads/assistant/threads/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: msgs }),
+    }).catch(() => {
+      // A failed save only costs history; the chat itself keeps working.
+    });
   }, []);
+
+  // After a refresh: reopen the panel and the chat that was showing. Also
+  // moves chats saved by the first, browser-only version into the account
+  // (once), then clears that browser copy.
+  useEffect(() => {
+    let saved: { open?: boolean; threadId?: string } = {};
+    try {
+      saved = JSON.parse(readStorage("session", STATE_KEY) ?? "{}");
+    } catch {
+      saved = {};
+    }
+    const id = typeof saved.threadId === "string" ? saved.threadId : newId();
+    setThreadId(id);
+    if (saved.open) setPhase("open");
+    if (typeof saved.threadId === "string") {
+      void fetch(`/api/ads/assistant/threads/${saved.threadId}`)
+        .then((r) => (r.ok ? (r.json() as Promise<{ messages: SavedMsg[] }>) : null))
+        .then((t) => {
+          if (t) setMessages((m) => (m.length === 0 ? (normalizeMessages(t.messages) as Msg[]) : m));
+        })
+        .catch(() => {});
+    }
+    const legacy = readStorage("local", HISTORY_KEY);
+    if (legacy) {
+      const old = parseHistory(legacy);
+      void Promise.all(
+        old.threads.map((t) =>
+          fetch(`/api/ads/assistant/threads/${t.id}`, {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ messages: t.messages }),
+          }).catch(() => null),
+        ),
+      ).then(() => writeStorage("local", HISTORY_KEY, null));
+    }
+  }, []);
+
+  // Remember what's open in this tab (for a refresh).
+  useEffect(() => {
+    if (!threadId) return;
+    writeStorage("session", STATE_KEY, JSON.stringify({ open: phase === "open", threadId }));
+  }, [phase, threadId]);
 
   // Save the thread when a question is asked and when its answer settles —
   // not on every streamed character.
   const streaming = messages.some((m) => m.role === "assistant" && m.status === "streaming");
   useEffect(() => {
-    if (!threadId || messages.length === 0) return;
-    setHistory((h) => {
-      const next = upsertThread(h, threadId, messages, Date.now());
-      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
+    saveThreadRemote(threadId, messages);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- save points only
   }, [threadId, messages.length, streaming]);
 
+  const loadThreads = useCallback(async () => {
+    setThreadsError(null);
+    try {
+      const r = await fetch("/api/ads/assistant/threads");
+      const json = (await r.json()) as { threads?: ThreadSummary[]; error?: string };
+      if (!r.ok) throw new Error(json.error ?? `Couldn't load past chats (${r.status})`);
+      setThreads(json.threads ?? []);
+    } catch (e) {
+      setThreadsError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+  useEffect(() => {
+    if (view === "history") void loadThreads();
+  }, [view, loadThreads]);
+
   function openPanel() {
     setPhase("open");
-    writeStorage("session", OPEN_KEY, "1");
   }
   function closePanel() {
     setPhase("closing");
-    writeStorage("session", OPEN_KEY, null);
   }
   // Stop an answer that's still arriving and save it as stopped, so the
   // saved chat never sits on "streaming".
   function stopCurrent() {
     if (!streaming) return;
     abortRef.current?.abort();
-    const stopped = messages.map((m) =>
-      m.role === "assistant" && m.status === "streaming"
-        ? { ...m, status: "error" as const, error: "Stopped — you switched chats before the answer finished." }
-        : m,
+    saveThreadRemote(
+      threadId,
+      messages.map((m) =>
+        m.role === "assistant" && m.status === "streaming"
+          ? { ...m, status: "error" as const, error: "Stopped — you switched chats before the answer finished." }
+          : m,
+      ),
     );
-    setHistory((h) => {
-      const next = upsertThread(h, threadId, stopped, Date.now());
-      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
   }
   function newChat() {
     stopCurrent();
     setMessages([]);
     setThreadId(newId());
     setView("chat");
-    setHistory((h) => {
-      const next = { ...h, activeId: null };
-      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
     inputRef.current?.focus();
   }
-  function openThread(id: string) {
-    const t = history.threads.find((x) => x.id === id);
-    if (!t) return;
+  async function openThread(id: string) {
     stopCurrent();
-    setThreadId(t.id);
-    setMessages(t.messages);
-    setView("chat");
+    try {
+      const r = await fetch(`/api/ads/assistant/threads/${id}`);
+      if (!r.ok) throw new Error(`Couldn't open that chat (${r.status})`);
+      const t = (await r.json()) as { messages: SavedMsg[] };
+      setThreadId(id);
+      setMessages(normalizeMessages(t.messages) as Msg[]);
+      setView("chat");
+    } catch (e) {
+      setThreadsError(e instanceof Error ? e.message : String(e));
+    }
   }
-  function removeThread(id: string) {
-    setHistory((h) => {
-      const next = deleteThread(h, id);
-      writeStorage("local", HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
+  async function removeThread(id: string) {
+    setThreads((list) => list?.filter((t) => t.id !== id) ?? list);
+    await fetch(`/api/ads/assistant/threads/${id}`, { method: "DELETE" }).catch(() => null);
     if (id === threadId) {
       setMessages([]);
       setThreadId(newId());
@@ -451,26 +489,32 @@ export function GoogleAdsAssistant() {
       {view === "history" && (
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           <div className="px-2 pb-2 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            Past chats · this browser
+            Your past chats
           </div>
-          {history.threads.length === 0 && <p className="px-2 text-sm text-muted-foreground">No saved chats yet.</p>}
+          {threadsError && <p className="px-2 text-sm text-red-700 dark:text-red-400">{threadsError}</p>}
+          {threads === null && !threadsError && (
+            <div className="px-2 text-sm">
+              <ThinkingShimmer>Loading your chats…</ThinkingShimmer>
+            </div>
+          )}
+          {threads?.length === 0 && <p className="px-2 text-sm text-muted-foreground">No saved chats yet.</p>}
           <ul className="space-y-0.5">
-            {history.threads.map((t) => (
+            {(threads ?? []).map((t) => (
               <li key={t.id} className="group flex items-center gap-1 rounded-lg hover:bg-muted/60">
                 <button
                   type="button"
-                  onClick={() => openThread(t.id)}
+                  onClick={() => void openThread(t.id)}
                   className={cn("min-w-0 flex-1 px-2 py-2 text-left", t.id === threadId && "font-medium")}
                 >
                   <div className="truncate text-[13px]">{t.title}</div>
                   <div className="text-[11px] text-muted-foreground">
-                    {relativeTime(t.updatedAt, Date.now())} · {t.messages.filter((m) => m.role === "user").length} question
-                    {t.messages.filter((m) => m.role === "user").length === 1 ? "" : "s"}
+                    {relativeTime(Date.parse(t.updatedAt), Date.now())} · {t.questions} question
+                    {t.questions === 1 ? "" : "s"}
                   </div>
                 </button>
                 <button
                   type="button"
-                  onClick={() => removeThread(t.id)}
+                  onClick={() => void removeThread(t.id)}
                   aria-label={`Delete “${t.title}”`}
                   className="mr-1 rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:bg-background hover:text-red-700 focus:opacity-100 group-hover:opacity-100 dark:hover:text-red-400"
                 >

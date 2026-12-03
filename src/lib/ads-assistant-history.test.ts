@@ -1,35 +1,10 @@
 import { describe, expect, it } from "vitest";
-import {
-  deleteThread,
-  EMPTY_HISTORY,
-  MAX_THREADS,
-  parseHistory,
-  relativeTime,
-  titleFrom,
-  upsertThread,
-  type SavedMsg,
-} from "./ads-assistant-history";
+import { EMPTY_HISTORY, normalizeMessages, parseHistory, relativeTime, titleFrom, type SavedMsg } from "./ads-assistant-history";
 
 const q = (text: string): SavedMsg => ({ role: "user", text });
 const a = (text: string, status: "complete" | "streaming" | "error" = "complete"): SavedMsg => ({ role: "assistant", text, status });
 
 describe("ads assistant history", () => {
-  it("creates a thread titled by its first question, then updates it in place", () => {
-    let h = upsertThread(EMPTY_HISTORY, "t1", [q("Which accounts wasted the most this week?")], 1000);
-    expect(h.threads[0]).toMatchObject({ id: "t1", title: "Which accounts wasted the most this week?", createdAt: 1000 });
-    h = upsertThread(h, "t1", [q("Which accounts wasted the most this week?"), a("Hodgins.")], 2000);
-    expect(h.threads).toHaveLength(1);
-    expect(h.threads[0]).toMatchObject({ createdAt: 1000, updatedAt: 2000 });
-    expect(h.activeId).toBe("t1");
-  });
-
-  it("keeps the newest first and at most MAX_THREADS", () => {
-    let h = EMPTY_HISTORY;
-    for (let i = 0; i < MAX_THREADS + 5; i++) h = upsertThread(h, `t${i}`, [q(`question ${i}`)], i);
-    expect(h.threads).toHaveLength(MAX_THREADS);
-    expect(h.threads[0].id).toBe(`t${MAX_THREADS + 4}`);
-  });
-
   it("shortens long titles", () => {
     expect(titleFrom("a ".repeat(80)).length).toBeLessThanOrEqual(60);
     expect(titleFrom("  Where   should we add budget? ")).toBe("Where should we add budget?");
@@ -48,9 +23,9 @@ describe("ads assistant history", () => {
     expect(parseHistory(JSON.stringify({ threads: [{ id: 3 }, null, { id: "ok", messages: [] }], activeId: "gone" }))).toEqual(EMPTY_HISTORY);
   });
 
-  it("deletes a thread and clears it if active", () => {
-    const h = upsertThread(EMPTY_HISTORY, "t1", [q("x")], 1);
-    expect(deleteThread(h, "t1")).toEqual(EMPTY_HISTORY);
+  it("marks an unfinished answer as interrupted", () => {
+    expect(normalizeMessages([q("x"), a("half", "streaming")])[1]).toMatchObject({ status: "error", text: "half" });
+    expect(normalizeMessages([q("x"), a("done")])[1]).toMatchObject({ status: "complete" });
   });
 
   it("says when, briefly", () => {
