@@ -31,6 +31,26 @@ describe("bucketFor", () => {
     expect(bucketFor({ type: "UPLOAD_CLICKS", category: "QUALIFIED_LEAD" })).toBe("signed");
     expect(bucketFor({ type: "WEBPAGE", category: "PAGE_VIEW" })).toBe("other");
   });
+
+  it("reads CallRail-style import names when type and category say nothing", () => {
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "CallRail - Signed" })).toBe("signed");
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "CallRail Calls" })).toBe("calls");
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "Qualified Call" })).toBe("calls");
+    expect(bucketFor({ type: "WEBPAGE", category: "DEFAULT", name: "Phone number click" })).toBe("taps");
+    expect(bucketFor({ type: "WEBPAGE", category: "DEFAULT", name: "Contact form submit" })).toBe("forms");
+    expect(bucketFor({ type: "CLICK_TO_CALL", category: "PHONE_CALL_LEAD", name: "Calls" })).toBe("taps");
+  });
+});
+
+describe("secondary actions", () => {
+  it("tells 'not reaching Google' apart from 'reaching Google but not counted'", () => {
+    const sec = { ...action("CallRail Calls", "UPLOAD_CLICKS", "DEFAULT", 0), allConversions: 9 };
+    const g = googleBuckets([action("Calls from ads", "AD_CALL", "PHONE_CALL_LEAD", 1), sec]);
+    expect(g.calls).toMatchObject({ count: 1, recorded: 9 });
+    const [calls] = compareAccount(g, { calls: 10, signed: 0, forms: 0 });
+    expect(calls.status).toBe("missing");
+    expect(calls.text).toContain("Another 9 reached Google on a secondary action");
+  });
 });
 
 describe("compareAccount", () => {

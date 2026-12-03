@@ -11,7 +11,7 @@ export function GoogleAdsReconciliationFilters({ days }: { days: number }) {
 
   function set(value: string) {
     const params = new URLSearchParams(searchParams.toString());
-    if (value === "7") params.delete("days");
+    if (value === "30") params.delete("days");
     else params.set("days", value);
     router.push(`?${params.toString()}`);
   }

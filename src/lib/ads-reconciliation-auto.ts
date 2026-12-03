@@ -34,10 +34,25 @@ export const RECON_RULES = {
   overMinGap: 3, // … and by at least this many = over-counting
 };
 
-export function bucketFor(a: Pick<AuditActionInput, "type" | "category">): Bucket {
+// Names people give imported actions ("CallRail - Signed", "Qualified Call",
+// "CallRail Calls") say more than their type: CallRail's Google Ads
+// integration uploads them as click/call imports with a DEFAULT category.
+const SIGNED_NAME = /\b(signed|retain(ed|er)?|hired|new case)\b/i;
+const TAP_NAME = /\b(tap|click|tel)\b/i;
+const CALL_NAME = /\bcalls?\b/i;
+const FORM_NAME = /\b(form|submi\w*)\b/i;
+
+export function bucketFor(a: Pick<AuditActionInput, "type" | "category"> & { name?: string }): Bucket {
   const t = a.type;
   const c = a.category;
-  if (c === "QUALIFIED_LEAD" || c === "CONVERTED_LEAD" || c === "IMPORTED_LEAD" || /QUALIFY_LEAD|CLOSE_CONVERT_LEAD/.test(t)) {
+  const name = a.name ?? "";
+  if (
+    c === "QUALIFIED_LEAD" ||
+    c === "CONVERTED_LEAD" ||
+    c === "IMPORTED_LEAD" ||
+    /QUALIFY_LEAD|CLOSE_CONVERT_LEAD/.test(t) ||
+    SIGNED_NAME.test(name)
+  ) {
     return "signed";
   }
   if (t === "CLICK_TO_CALL" || /CLICKS_TO_CALL/.test(t) || c === "CONTACT") return "taps";
@@ -54,23 +69,34 @@ export function bucketFor(a: Pick<AuditActionInput, "type" | "category">): Bucke
   ) {
     return "forms";
   }
+  // Type and category say nothing specific — fall back to the name.
+  if (TAP_NAME.test(name)) return "taps";
+  if (CALL_NAME.test(name)) return "calls";
+  if (FORM_NAME.test(name)) return "forms";
   return "other";
 }
 
-export type GoogleBuckets = Record<Bucket, { count: number; actions: Array<{ name: string; count: number }> }>;
+export type BucketAction = { name: string; count: number; counted: boolean };
+// count = what Google counts for bidding (metrics.conversions); recorded =
+// conversions on actions Google received but doesn't count (secondary).
+export type GoogleBuckets = Record<Bucket, { count: number; recorded: number; actions: BucketAction[] }>;
 
-// Only conversions Google actually counted in the window (what bidding sees).
 export function googleBuckets(actions: AuditActionInput[]): GoogleBuckets {
   const out = Object.fromEntries(
-    (["calls", "forms", "signed", "taps", "other"] as Bucket[]).map((b) => [b, { count: 0, actions: [] }]),
+    (["calls", "forms", "signed", "taps", "other"] as Bucket[]).map((b) => [b, { count: 0, recorded: 0, actions: [] }]),
   ) as unknown as GoogleBuckets;
   for (const a of actions) {
-    if (!(a.conversions > 0)) continue;
     const b = out[bucketFor(a)];
-    b.count += a.conversions;
-    b.actions.push({ name: a.name || a.id, count: a.conversions });
+    if (a.conversions > 0) {
+      b.count += a.conversions;
+      b.actions.push({ name: a.name || a.id, count: a.conversions, counted: true });
+    } else if (a.allConversions > 0) {
+      // Reached Google, but the action is secondary — bidding ignores it.
+      b.recorded += a.allConversions;
+      b.actions.push({ name: a.name || a.id, count: a.allConversions, counted: false });
+    }
   }
-  for (const b of Object.values(out)) b.actions.sort((x, y) => y.count - x.count);
+  for (const b of Object.values(out)) b.actions.sort((x, y) => Number(y.counted) - Number(x.counted) || y.count - x.count);
   return out;
 }
 
@@ -97,12 +123,15 @@ export function compareAccount(
     out.push({ metric: "calls", google: g.calls.count, callrail: null, status: "no_data", text: "No CallRail linked." });
   } else if (cr.calls >= RECON_RULES.missingMinCalls && g.calls.count < cr.calls * RECON_RULES.missingShare) {
     const missing = Math.round((1 - g.calls.count / cr.calls) * 100);
+    const secondary = g.calls.recorded >= 1;
     out.push({
       metric: "calls",
       google: g.calls.count,
       callrail: cr.calls,
       status: "missing",
-      text: `Google counted ${n1(g.calls.count)} of ${cr.calls} calls (${missing}% missing) — calls aren't reaching Google.`,
+      text: secondary
+        ? `Google counted ${n1(g.calls.count)} of ${cr.calls} calls (${missing}% missing). Another ${n1(g.calls.recorded)} reached Google on a secondary action, which bidding ignores — make it primary.`
+        : `Google counted ${n1(g.calls.count)} of ${cr.calls} calls (${missing}% missing) — calls aren't reaching Google.`,
     });
   } else if (g.calls.count >= cr.calls * RECON_RULES.overShare && g.calls.count - cr.calls >= RECON_RULES.overMinGap) {
     out.push({
@@ -126,12 +155,16 @@ export function compareAccount(
   if (cr.signed === null) {
     out.push({ metric: "signed", google: g.signed.count, callrail: null, status: "no_data", text: "No CallRail linked." });
   } else if (cr.signed > 0 && g.signed.count === 0) {
+    const plural = cr.signed === 1 ? "" : "s";
     out.push({
       metric: "signed",
       google: 0,
       callrail: cr.signed,
       status: "not_imported",
-      text: `${cr.signed} signed case${cr.signed === 1 ? "" : "s"} in CallRail, none in Google — they aren't imported, so bidding can't learn from them.`,
+      text:
+        g.signed.recorded >= 1
+          ? `${cr.signed} signed case${plural} in CallRail; ${n1(g.signed.recorded)} reached Google on a secondary action, so bidding doesn't use them.`
+          : `${cr.signed} signed case${plural} in CallRail, none in Google — they aren't imported, so bidding can't learn from them.`,
     });
   } else {
     out.push({

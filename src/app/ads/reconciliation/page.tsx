@@ -22,7 +22,9 @@ export default async function GoogleAdsReconciliationPage({
   searchParams: Promise<{ days?: string }>;
 }) {
   const sp = await searchParams;
-  const days = sp.days === "30" ? 30 : sp.days === "14" ? 14 : 7;
+  // 30 by default: law-firm call volume is too low for a week to say much,
+  // and imports land days late.
+  const days = sp.days === "7" ? 7 : sp.days === "14" ? 14 : 30;
   const to = yesterdayIsoEastern();
   const from = daysAgoIsoEastern(days);
 
@@ -66,7 +68,8 @@ export default async function GoogleAdsReconciliationPage({
         <p>
           Signed: Google&apos;s qualified / converted / imported leads vs CallRail&apos;s Signed-tagged calls. *Forms:
           CallRail counts the whole company, organic included, so only Google counting more than CallRail saw is
-          flagged. Click an account for exactly which Google actions were counted.
+          flagged. Click an account for exactly which Google actions were counted, and which reached Google on a secondary
+          action (recorded, but bidding ignores it).
         </p>
       </div>
 

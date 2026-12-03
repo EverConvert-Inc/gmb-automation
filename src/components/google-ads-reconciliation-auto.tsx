@@ -207,10 +207,16 @@ export function GoogleAdsReconciliationAuto({
                                 <span className="font-medium text-foreground">
                                   {b === "taps" ? "taps (not calls)" : b === "other" ? "other" : b}:
                                 </span>{" "}
-                                {l.google[b].actions.map((x) => `${x.name} ${n1(x.count)}`).join(", ")}
+                                {l.google[b].actions
+                                  .map((x) => `${x.name} ${n1(x.count)}${x.counted ? "" : " (secondary, not counted)"}`)
+                                  .join(", ")}
                               </span>
                             ))}
                           {Object.values(l.google).every((b) => b.actions.length === 0) && "nothing."}
+                        </div>
+                        <div className="text-muted-foreground">
+                          CallRail side: this client&apos;s CallRail company from its PPC setup, calls on PPC and PMax
+                          trackers only (GMB trackers excluded; a call Google matched to an ad counts as PPC/PMax).
                         </div>
                         {l.formError && <div className="text-amber-700 dark:text-amber-400">CallRail forms: {l.formError}</div>}
                       </td>
