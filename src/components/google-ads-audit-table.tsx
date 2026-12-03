@@ -13,9 +13,9 @@ import type { CampaignSettings } from "@/lib/queries-ads-dashboard";
 import { CAMPAIGN_FIELDS, type CampaignVerdict, type ComplianceSummary, type FieldUnverified, type Verdict } from "@/lib/ads-standards";
 import { enumLabel, money0, statusRank } from "@/lib/google-ads-format";
 
-const TH = "px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
+const TH = "whitespace-nowrap px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
 const TD = "px-3 py-2";
-const COLS = 11;
+const COLS = 9;
 
 function fmtValue(v: string | boolean, key?: string): string {
   const f = key ? CAMPAIGN_FIELDS.find((x) => x.key === key) : undefined;
@@ -58,7 +58,7 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span
       className={cn(
-        "rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide",
+        "rounded-full px-1.5 py-px text-[9px] font-medium uppercase tracking-wide",
         enabled ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-muted text-muted-foreground",
       )}
     >
@@ -331,8 +331,6 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
           <tr>
             <th className={cn(TH, "pl-4")}>Campaign</th>
             <th className={TH}>Compliance</th>
-            <th className={TH}>Status</th>
-            <th className={TH}>Type</th>
             <th className={TH}>Bidding</th>
             <th className={TH}>Budget</th>
             <th className={TH}>Location</th>
@@ -410,16 +408,26 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           onClick={hasDetails ? () => toggleDetails(c.campaignId) : undefined}
                         >
                           <td className={cn(TD, "min-w-[15rem] pl-10")}>
-                            <span className="inline-flex items-center gap-1.5">
-                              {hasDetails && (
-                                <ChevronRight className={cn("h-3 w-3 text-muted-foreground transition-transform", showDetails && "rotate-90")} />
-                              )}
-                              {c.name}
+                            <span className="inline-flex items-start gap-1.5">
+                              <ChevronRight
+                                className={cn(
+                                  "mt-1 h-3 w-3 shrink-0 text-muted-foreground transition-transform",
+                                  showDetails && "rotate-90",
+                                  !hasDetails && "invisible",
+                                )}
+                              />
+                              <span>
+                                {c.name}
+                                {/* Type and status sit under the name to keep the table
+                                    inside the page width. */}
+                                <span className="mt-0.5 flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                                  {enumLabel(c.type)}
+                                  <StatusBadge status={c.status} />
+                                </span>
+                              </span>
                             </span>
                           </td>
                           <td className={TD}>{v ? <VerdictBadge verdict={v.verdict} /> : "—"}</td>
-                          <td className={TD}><StatusBadge status={c.status} /></td>
-                          <td className={cn(TD, "text-muted-foreground")}>{enumLabel(c.type)}</td>
                           <td className={cn(TD, "text-muted-foreground")}><span className="whitespace-nowrap">{bidLabel(c.biddingStrategy || c.biddingRaw)}</span>
                             {!c.biddingStrategy && <div className="text-[10px]">portfolio strategy</div>}</td>
                           <td className={cn(TD, "whitespace-nowrap tabular-nums")}>
