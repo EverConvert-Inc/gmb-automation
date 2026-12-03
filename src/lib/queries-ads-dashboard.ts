@@ -1311,3 +1311,45 @@ export async function getAccountAdGroupHealth(clientId: string): Promise<AdGroup
     };
   });
 }
+
+// ---- Headline suggestions: the account's best live responsive search ad ---
+// "Best" = most conversions in the last 30 days (then clicks), among RSAs
+// that are enabled right now in an enabled campaign and ad group. Filtering
+// on current status is intended here: the point is to improve an ad that is
+// running today, not to total historical spend.
+
+export type BestSearchAd = {
+  campaignId: string;
+  campaignName: string;
+  adGroupName: string;
+  headlines: string[];
+  conversions: number;
+};
+
+export async function getBestSearchAd(clientId: string): Promise<BestSearchAd | null> {
+  const customer = await liveCustomer(clientId);
+  const rows = (await customer.query(`
+    SELECT campaign.id, campaign.name, ad_group.name,
+           ad_group_ad.ad.responsive_search_ad.headlines,
+           metrics.conversions, metrics.clicks
+    FROM ad_group_ad
+    WHERE segments.date DURING LAST_30_DAYS
+      AND ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD'
+      AND ad_group_ad.status = 'ENABLED'
+      AND ad_group.status = 'ENABLED'
+      AND campaign.status = 'ENABLED'
+      AND metrics.impressions > 0
+    ORDER BY metrics.conversions DESC, metrics.clicks DESC
+    LIMIT 1`)) as GaqlRow[];
+  const r = rows[0];
+  if (!r) return null;
+  const ad = ((r.ad_group_ad ?? {}).ad ?? {}) as Record<string, unknown>;
+  const rsa = (ad.responsive_search_ad ?? {}) as { headlines?: Array<{ text?: string }> };
+  return {
+    campaignId: String(r.campaign?.id ?? ""),
+    campaignName: String(r.campaign?.name ?? ""),
+    adGroupName: String(r.ad_group?.name ?? ""),
+    headlines: (rsa.headlines ?? []).map((h) => String(h.text ?? "")).filter(Boolean),
+    conversions: Number(r.metrics?.conversions ?? 0),
+  };
+}

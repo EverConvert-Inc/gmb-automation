@@ -44,6 +44,7 @@ const items: readonly NavItem[] = [
     icon: Target,
     base: "/ads",
     children: [
+      { href: "/ads/brief", label: "Morning brief" },
       { href: "/ads/overview", label: "Overview" },
       { href: "/ads", label: "Account health", exact: true },
       { href: "/ads/pacing", label: "Pacing" },

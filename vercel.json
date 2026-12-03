@@ -57,6 +57,10 @@
       "schedule": "55 11 * * *"
     },
     {
+      "path": "/api/cron/ads-morning-brief",
+      "schedule": "0 13 * * *"
+    },
+    {
       "path": "/api/cron/dataforseo-spend-snapshot",
       "schedule": "5 0 * * *"
     },

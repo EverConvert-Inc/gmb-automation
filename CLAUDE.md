@@ -193,8 +193,15 @@ classification. A non-match falls back to tracker-name classification.
   customer`), never rolled up from campaigns: a weighted roll-up was checked live and
   was badly off because PMax impressions skew it. Top/absolute-top impression share is
   rejected at account level. A shared budget is counted once (dedupe by budget id).
-- Comparison windows (WoW/MoM/YoY) shift the selected range back 7 days / one month /
-  one year (`src/lib/ads-dashboard-compare.ts`).
+- Comparison windows (WoW/MoM/YoY) cover the same number of days as the selected range
+  (whole calendar months compare whole months) — `src/lib/ads-dashboard-compare.ts`.
+- **Morning brief** (`/ads/brief`, rules in `src/lib/ads-morning-brief.ts`): per account,
+  spend, results and one line each to pause / getting more expensive / scale. Thresholds
+  are relative to each account's own 30-day cost per lead and judged over 7 days, never
+  "yesterday" or fixed dollars (law-firm volume is too low). Posted to Slack by cron
+  `ads-morning-brief` (13:00 UTC) via `ADS_BRIEF_SLACK_WEBHOOK_URL`. Headline suggestions
+  (`src/lib/ads-headlines.ts`, Gemini) are drafts re-checked for length and bar-rule
+  claims; nothing is ever written to Google Ads.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change
@@ -335,7 +342,8 @@ override) · `CALLRAIL_API_KEY` / `CALLRAIL_ACCOUNT_ID` / `CALLRAIL_API_BASE` ·
 `REDDIT_ADS_APP_ID` / `REDDIT_ADS_APP_SECRET` / `REDDIT_ADS_REDIRECT_URI` /
 `REDDIT_ADS_USER_AGENT` (required; Reddit throttles default UAs) ·
 `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD` / `DATAFORSEO_POSTBACK_URL` /
-`DATAFORSEO_POSTBACK_SECRET` · `SLACK_WEBHOOK_URL` · `RESEND_API_KEY` ·
+`DATAFORSEO_POSTBACK_SECRET` · `SLACK_WEBHOOK_URL` · `ADS_BRIEF_SLACK_WEBHOOK_URL` ·
+`GEMINI_API_KEY` · `RESEND_API_KEY` ·
 `CRON_SECRET` (also gates diagnostic routes) · `ENCRYPTION_KEY` (AES-256-GCM,
 encrypts OAuth refresh tokens at rest — see `src/lib/crypto.ts`).
 
