@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildAssistantContext } from "@/lib/ads-assistant-context";
 import { streamText } from "@/lib/gemini";
-import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
+import { STREAM_ERROR_MARK, statusLine } from "@/lib/ads-assistant-stream";
+import { quickIntent, quickReply } from "@/lib/ads-assistant-intent";
 import { yesterdayIsoEastern } from "@/lib/date-utils";
 import { stringifyError } from "@/lib/leads/sync";
 
@@ -48,44 +49,43 @@ export async function POST(req: Request) {
   if (parsed.messages[parsed.messages.length - 1].role !== "user") {
     return NextResponse.json({ error: "the last message must be the question" }, { status: 400 });
   }
-  try {
-    const data = await buildAssistantContext(yesterdayIsoEastern());
-    const transcript = parsed.messages
-      .map((m) => `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.text}`)
-      .join("\n\n");
-    const prompt = `DATA:\n${data}\n\nCONVERSATION:\n${transcript}`;
-    const primary = process.env.ADS_ASSISTANT_GEMINI_MODEL?.trim() || PRIMARY_MODEL;
-    let model = primary;
-    let result = await streamText(SYSTEM, prompt, { model, timeoutMs: 100_000 });
-    if (!result.ok && primary !== FALLBACK_MODEL) {
-      console.warn(`[ads/ask] ${primary} failed, falling back to ${FALLBACK_MODEL}: ${result.error}`);
-      model = FALLBACK_MODEL;
-      result = await streamText(SYSTEM, prompt, { model, timeoutMs: 60_000 });
-    }
-    if (!result.ok) return NextResponse.json({ error: `Gemini: ${result.error}` }, { status: 502 });
+  const question = parsed.messages[parsed.messages.length - 1].text;
+  const encoder = new TextEncoder();
+  const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
 
-    // Stream the answer's text straight through as it's written.
-    const chunks = result.chunks;
-    const encoder = new TextEncoder();
-    const body = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        try {
-          for await (const text of chunks) controller.enqueue(encoder.encode(text));
-        } catch (err) {
-          controller.enqueue(encoder.encode(`${STREAM_ERROR_MARK}${stringifyError(err)}`));
-        } finally {
-          controller.close();
+  // "okay thanks", "hi": answer instantly — no data load, no model call.
+  const intent = quickIntent(question);
+  if (intent) return new Response(quickReply(intent), { headers: { ...headers, "x-ads-model": "none" } });
+
+  // Everything else streams: real status lines while the data loads and the
+  // model starts, then the answer as it's written.
+  const messages = parsed.messages;
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (t: string) => controller.enqueue(encoder.encode(t));
+      try {
+        send(statusLine("Reading the accounts…"));
+        const data = await buildAssistantContext(yesterdayIsoEastern());
+        const transcript = messages.map((m) => `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.text}`).join("\n\n");
+        const prompt = `DATA:\n${data}\n\nCONVERSATION:\n${transcript}`;
+        send(statusLine("Thinking it through…"));
+        const primary = process.env.ADS_ASSISTANT_GEMINI_MODEL?.trim() || PRIMARY_MODEL;
+        let result = await streamText(SYSTEM, prompt, { model: primary, timeoutMs: 100_000 });
+        if (!result.ok && primary !== FALLBACK_MODEL) {
+          console.warn(`[ads/ask] ${primary} failed, falling back to ${FALLBACK_MODEL}: ${result.error}`);
+          result = await streamText(SYSTEM, prompt, { model: FALLBACK_MODEL, timeoutMs: 60_000 });
         }
-      },
-    });
-    return new Response(body, {
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-        "x-ads-model": model,
-      },
-    });
-  } catch (err) {
-    return NextResponse.json({ error: stringifyError(err) }, { status: 500 });
-  }
+        if (!result.ok) {
+          send(`${STREAM_ERROR_MARK}Gemini: ${result.error}`);
+          return;
+        }
+        for await (const text of result.chunks) send(text);
+      } catch (err) {
+        send(`${STREAM_ERROR_MARK}${stringifyError(err)}`);
+      } finally {
+        controller.close();
+      }
+    },
+  });
+  return new Response(body, { headers });
 }

@@ -4,13 +4,20 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import { ArrowDown, ArrowUp, Check, Copy, History as HistoryIcon, MessageCircle, RotateCcw, SquarePen, Trash2, X } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
+import { splitStream, STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
 import { HISTORY_KEY, normalizeMessages, parseHistory, relativeTime, type SavedMsg } from "@/lib/ads-assistant-history";
 import type { ThreadSummary } from "@/lib/queries-ads-assistant-threads";
 import { cn } from "@/lib/utils";
 
 type Question = { role: "user"; text: string };
-type Reply = { role: "assistant"; text: string; status: "streaming" | "complete" | "error"; error?: string };
+type Reply = {
+  role: "assistant";
+  text: string;
+  status: "streaming" | "complete" | "error";
+  error?: string;
+  // What the server says it's doing before the first words (shown shimmering).
+  activity?: string;
+};
 type Msg = Question | Reply;
 type Phase = "closed" | "open" | "closing";
 
@@ -37,8 +44,6 @@ function writeStorage(storage: "local" | "session", key: string, value: string |
 }
 type Turn = { question: Question; answer: Reply | null; index: number };
 
-// Stages the thinking indicator steps through (it stops on the last one).
-const THINKING_STEPS = ["Reading the accounts…", "Connecting the numbers…", "Thinking it through…", "Forming an answer…"];
 
 const STARTERS = [
   "Which accounts wasted the most this week, and on what?",
@@ -385,14 +390,22 @@ export function GoogleAdsAssistant() {
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
+      let raw = "";
+      let activity: string | null = null;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        received += decoder.decode(value, { stream: true });
-        const cut = received.indexOf(STREAM_ERROR_MARK);
+        raw += decoder.decode(value, { stream: true });
+        const cut = raw.indexOf(STREAM_ERROR_MARK);
+        const parts = splitStream(cut === -1 ? raw : raw.slice(0, cut));
+        received = parts.text;
+        if (parts.status && parts.status !== activity) {
+          activity = parts.status;
+          patchReply({ activity });
+        }
         if (cut !== -1) {
-          streamError = `The answer was cut off: ${received.slice(cut + STREAM_ERROR_MARK.length)}`;
-          received = received.slice(0, cut);
+          const reason = raw.slice(cut + STREAM_ERROR_MARK.length);
+          streamError = received ? `The answer was cut off: ${reason}` : reason;
           break;
         }
       }
@@ -569,7 +582,7 @@ export function GoogleAdsAssistant() {
                   <div aria-live="polite" aria-busy={a.status === "streaming"}>
                     {a.status === "streaming" && !a.text ? (
                       <div className="text-[13.5px]">
-                        <ThinkingShimmer phrases={THINKING_STEPS} />
+                        <ThinkingShimmer>{a.activity ?? "Thinking…"}</ThinkingShimmer>
                       </div>
                     ) : (
                       a.text && <AnswerText text={a.text} />
