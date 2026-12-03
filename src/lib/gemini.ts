@@ -15,7 +15,9 @@ export type GeminiResult =
 export async function generateJson(
   systemInstruction: string,
   userText: string,
-  opts?: { model?: string; timeoutMs?: number },
+  // temperature: 0 (default) = the same answer every run — what the LSA
+  // rating needs; drafting (headlines) passes more so a regenerate differs.
+  opts?: { model?: string; timeoutMs?: number; temperature?: number },
 ): Promise<GeminiResult> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return { ok: false, error: "GEMINI_API_KEY not set" };
@@ -35,7 +37,7 @@ export async function generateJson(
           // Deterministic: the same conversation must not produce a
           // different rating between runs, or a dry run proves nothing
           // about what a real run would submit.
-          temperature: 0,
+          temperature: opts?.temperature ?? 0,
           responseMimeType: "application/json",
         },
       }),

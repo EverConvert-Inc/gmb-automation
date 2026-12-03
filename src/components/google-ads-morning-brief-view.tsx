@@ -3,6 +3,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { GoogleAdsHeadlineSuggest } from "@/components/google-ads-headline-suggest";
 import { BRIEF, BRIEF_SECTIONS, type AccountBrief } from "@/lib/ads-morning-brief";
 import type { MorningBrief } from "@/lib/queries-ads-morning-brief";
+import type { HeadlineRound } from "@/lib/queries-ads-headline-suggestions";
 import { fmtDay } from "@/components/ads-dashboard-ui";
 import { money0 } from "@/lib/google-ads-format";
 import { cn } from "@/lib/utils";
@@ -22,7 +23,9 @@ function statLine(a: AccountBrief): string {
 
 const DOT = { red: "bg-red-500", amber: "bg-amber-500", green: "bg-emerald-500", muted: "bg-muted-foreground/40" };
 
-function AccountCard({ a }: { a: AccountBrief }) {
+type Rounds = Record<string, HeadlineRound & { rounds: number }>;
+
+function AccountCard({ a, round }: { a: AccountBrief; round?: (HeadlineRound & { rounds: number }) | null }) {
   return (
     <Card>
       <CardContent className="space-y-3 p-4">
@@ -54,15 +57,13 @@ function AccountCard({ a }: { a: AccountBrief }) {
             {n}
           </p>
         ))}
-        <div className="flex justify-end">
-          <GoogleAdsHeadlineSuggest clientId={a.clientId} />
-        </div>
+        <GoogleAdsHeadlineSuggest clientId={a.clientId} initial={round ?? null} />
       </CardContent>
     </Card>
   );
 }
 
-export function GoogleAdsMorningBriefView({ b }: { b: MorningBrief }) {
+export function GoogleAdsMorningBriefView({ b, headlineRounds = {} }: { b: MorningBrief; headlineRounds?: Rounds }) {
   const active = b.accounts.filter((a) => a.items.length > 0);
   const quiet = b.accounts.filter((a) => a.items.length === 0);
   const urgent = active.filter((a) => a.urgency === 0).length;
@@ -87,7 +88,7 @@ export function GoogleAdsMorningBriefView({ b }: { b: MorningBrief }) {
       </header>
 
       {active.map((a) => (
-        <AccountCard key={a.clientId} a={a} />
+        <AccountCard key={a.clientId} a={a} round={headlineRounds[a.clientId]} />
       ))}
 
       {quiet.length > 0 && (

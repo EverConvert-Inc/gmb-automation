@@ -898,6 +898,35 @@ export const adsAssistantThreads = pgTable(
   }),
 ).enableRLS();
 
+// Headline suggestions from the morning brief (/ads/brief), one row per
+// "Suggest" / "Regenerate" click, kept per Google Ads account so the whole
+// team sees the latest round after a refresh, and so a regenerate can avoid
+// repeating earlier rounds. Nothing here is ever written to Google Ads.
+export const adsHeadlineSuggestions = pgTable(
+  "ads_headline_suggestions",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    // Supabase auth user who asked (auth.users.id); null if unknown.
+    createdBy: uuid("created_by"),
+    // The ad the round was written for, as it was at the time.
+    campaignName: text("campaign_name").notNull(),
+    adGroupName: text("ad_group_name").notNull(),
+    adConversions: numeric("ad_conversions", { precision: 14, scale: 2 }).notNull().default("0"),
+    existingHeadlines: jsonb("existing_headlines").$type<string[]>().notNull(),
+    // [{ text, why }] kept, and [{ text, reason }] dropped by the checks.
+    suggestions: jsonb("suggestions").$type<Array<{ text: string; why: string }>>().notNull(),
+    rejected: jsonb("rejected").$type<Array<{ text: string; reason: string }>>().notNull(),
+    model: text("model").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    clientIdx: index("ads_headline_suggestions_client_idx").on(t.ppcClientId, t.createdAt),
+  }),
+).enableRLS();
+
 export type Client = typeof clients.$inferSelect;
 export type Location = typeof locations.$inferSelect;
 export type Keyword = typeof keywords.$inferSelect;

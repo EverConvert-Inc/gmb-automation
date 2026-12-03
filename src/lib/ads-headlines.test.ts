@@ -29,6 +29,16 @@ describe("checkHeadlines", () => {
       "51 characters (max 30)",
     ]);
   });
+  it("drops headlines already suggested in earlier rounds", () => {
+    const { kept, rejected } = checkHeadlines(
+      { headlines: [{ text: "Hurt in a Crash in Kennesaw?", why: "" }, { text: "Rear-Ended? Call Us Today", why: "" }] },
+      [],
+      ["hurt in a crash in kennesaw?"],
+    );
+    expect(kept.map((k) => k.text)).toEqual(["Rear-Ended? Call Us Today"]);
+    expect(rejected).toEqual([{ text: "Hurt in a Crash in Kennesaw?", reason: "already suggested" }]);
+  });
+
   it("survives a malformed reply", () => {
     expect(checkHeadlines(null, [])).toEqual({ kept: [], rejected: [] });
     expect(checkHeadlines({ headlines: "nope" }, [])).toEqual({ kept: [], rejected: [] });
@@ -47,5 +57,12 @@ describe("headlinePrompt", () => {
     });
     expect(p).toContain("- Free Consultation");
     expect(p).toContain("- car accident lawyer kennesaw (3)");
+    expect(p).not.toContain("Already suggested");
+    const again = headlinePrompt({
+      firmName: "x", campaignName: "y", adGroupName: "z", existingHeadlines: [], convertingTerms: [], conversions30: 0,
+      previouslySuggested: ["Rear-Ended? Call Us Today"],
+    });
+    expect(again).toContain("Already suggested in earlier rounds");
+    expect(again).toContain("- Rear-Ended? Call Us Today");
   });
 });

@@ -27,6 +27,8 @@ export type HeadlineContext = {
   existingHeadlines: string[];
   convertingTerms: Array<{ term: string; conversions: number }>;
   conversions30: number;
+  // Headlines suggested in earlier rounds for this account — not to repeat.
+  previouslySuggested?: string[];
 };
 
 export type HeadlineSuggestion = { text: string; why: string };
@@ -51,6 +53,13 @@ export function headlinePrompt(c: HeadlineContext): string {
     `Search terms that converted (last 30 days):\n${
       c.convertingTerms.map((t) => `- ${t.term} (${t.conversions})`).join("\n") || "- (none recorded)"
     }`,
+    ...(c.previouslySuggested?.length
+      ? [
+          `Already suggested in earlier rounds — write different ones, with a different angle:\n${c.previouslySuggested
+            .map((h) => `- ${h}`)
+            .join("\n")}`,
+        ]
+      : []),
   ].join("\n\n");
 }
 
@@ -61,10 +70,12 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 export function checkHeadlines(
   raw: unknown,
   existing: string[],
+  previouslySuggested: string[] = [],
 ): { kept: HeadlineSuggestion[]; rejected: RejectedHeadline[] } {
   const list = (raw as { headlines?: unknown })?.headlines;
   const items = Array.isArray(list) ? list : [];
   const seen = new Set(existing.map(norm));
+  const earlier = new Set(previouslySuggested.map(norm));
   const kept: HeadlineSuggestion[] = [];
   const rejected: RejectedHeadline[] = [];
   for (const item of items) {
@@ -76,6 +87,7 @@ export function checkHeadlines(
     if (text.length > HEADLINE_MAX) reason = `${text.length} characters (max ${HEADLINE_MAX})`;
     else if (risky) reason = risky.reason;
     else if (seen.has(norm(text))) reason = "repeats an existing headline";
+    else if (earlier.has(norm(text))) reason = "already suggested";
     if (reason || kept.length >= HEADLINES_WANTED) {
       if (reason) rejected.push({ text, reason });
       continue;
