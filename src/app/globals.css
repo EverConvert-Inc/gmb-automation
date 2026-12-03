@@ -113,3 +113,38 @@
       0 1px 2px 0 hsl(0 0% 0% / 0.04);
   }
 }
+
+/* Thinking shimmer (ThinkingShimmer): a soft highlight sweeping across the
+   agent's status text. The text stays readable at every frame (its base
+   colour is the muted foreground, the sweep only lightens/darkens it). Held
+   still for prefers-reduced-motion. */
+@keyframes thinking-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+.thinking-shimmer {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    hsl(var(--muted-foreground)) 0%,
+    hsl(var(--muted-foreground)) 40%,
+    hsl(var(--foreground)) 50%,
+    hsl(var(--muted-foreground)) 60%,
+    hsl(var(--muted-foreground)) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: thinking-shimmer var(--shimmer-duration, 1.8s) linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-shimmer {
+    animation: none;
+    color: hsl(var(--muted-foreground));
+    background-image: none;
+  }
+}
