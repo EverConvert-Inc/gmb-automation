@@ -26,19 +26,28 @@ describe("bucketFor", () => {
     expect(bucketFor({ type: "CLICK_TO_CALL", category: "PHONE_CALL_LEAD" })).toBe("taps");
     expect(bucketFor({ type: "WEBPAGE", category: "CONTACT" })).toBe("taps");
     expect(bucketFor({ type: "WEBPAGE", category: "SUBMIT_LEAD_FORM" })).toBe("forms");
-    expect(bucketFor({ type: "LEAD_FORM_SUBMIT", category: "DEFAULT" })).toBe("forms");
+    expect(bucketFor({ type: "LEAD_FORM_SUBMIT", category: "DEFAULT" })).toBe("other"); // Google-hosted, never in CallRail
     expect(bucketFor({ type: "UPLOAD_CLICKS", category: "CONVERTED_LEAD" })).toBe("signed");
-    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "QUALIFIED_LEAD" })).toBe("signed");
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "QUALIFIED_LEAD" })).toBe("qualified");
     expect(bucketFor({ type: "WEBPAGE", category: "PAGE_VIEW" })).toBe("other");
   });
 
-  it("reads CallRail-style import names when type and category say nothing", () => {
-    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "CallRail - Signed" })).toBe("signed");
-    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "CallRail Calls" })).toBe("calls");
-    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "DEFAULT", name: "Qualified Call" })).toBe("calls");
+  // The actual actions in Weinstein / McDougall / Atlanta, Nov 2026.
+  it("sorts the real accounts' actions right", () => {
+    const up = (name: string, category: string) => bucketFor({ type: "UPLOAD_CLICKS", category, name });
+    expect(up("First Time Phone Call", "CONTACT")).toBe("calls"); // CallRail import, not a tap
+    expect(up("Repeat Phone Call", "DEFAULT")).toBe("other"); // not a first-time call
+    expect(up("CallRail – Qualified", "QUALIFIED_LEAD")).toBe("qualified"); // qualified isn't signed
+    expect(up("CallRail - Signed", "CONVERTED_LEAD")).toBe("signed");
+    expect(up("Form Capture", "DEFAULT")).toBe("forms");
+    expect(bucketFor({ type: "AD_CALL", category: "PHONE_CALL_LEAD", name: "Calls from ads" })).toBe("calls");
+    expect(bucketFor({ type: "WEBPAGE", category: "CONTACT", name: "Website Click to Call" })).toBe("taps");
+    expect(bucketFor({ type: "CLICK_TO_CALL", category: "CONTACT", name: "Clicks to call" })).toBe("taps");
+    expect(bucketFor({ type: "WEBPAGE", category: "SUBMIT_LEAD_FORM", name: "Form submission" })).toBe("forms");
+    expect(
+      bucketFor({ type: "GOOGLE_HOSTED", category: "SUBMIT_LEAD_FORM", name: "Lead form - Submit", origin: "GOOGLE_HOSTED" }),
+    ).toBe("other");
     expect(bucketFor({ type: "WEBPAGE", category: "DEFAULT", name: "Phone number click" })).toBe("taps");
-    expect(bucketFor({ type: "WEBPAGE", category: "DEFAULT", name: "Contact form submit" })).toBe("forms");
-    expect(bucketFor({ type: "CLICK_TO_CALL", category: "PHONE_CALL_LEAD", name: "Calls" })).toBe("taps");
   });
 });
 

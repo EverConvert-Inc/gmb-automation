@@ -30,13 +30,32 @@ export default async function GoogleAdsReconciliationPage({
 
   const [accounts, callrail] = await Promise.all([
     db
-      .select({ id: ppcClients.id, name: ppcClients.name, companyId: ppcClients.callrailCompanyId })
+      .select({
+        id: ppcClients.id,
+        name: ppcClients.name,
+        companyId: ppcClients.callrailCompanyId,
+        trackerFilters: ppcClients.signedCaseNameFilters,
+        gmbFilters: ppcClients.gmbCallrailNameFilters,
+      })
       .from(ppcClients)
       .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
       .orderBy(asc(ppcClients.name)),
     getCallrailByAccount(from, to),
   ]);
-  const autoAccounts = accounts.map((a) => ({ id: a.id, name: a.name, hasCallrail: Boolean(a.companyId) }));
+  // Accounts sharing one CallRail company are told apart only by tracker
+  // names — show each its filters and who it shares with.
+  const autoAccounts = accounts.map((a) => ({
+    id: a.id,
+    name: a.name,
+    hasCallrail: Boolean(a.companyId),
+    trackerFilters: a.trackerFilters.filter((f) => !a.gmbFilters.some((g) => g.toLowerCase() === f.toLowerCase())),
+    // GMB trackers inside the counted names with no GMB filter = organic GMB
+    // calls are classified as PPC by the sync.
+    gmbCountedAsPpc: a.gmbFilters.length === 0 && a.trackerFilters.some((f) => /gmb|gbp/i.test(f)),
+    sharesCallrailWith: a.companyId
+      ? accounts.filter((o) => o.id !== a.id && o.companyId === a.companyId).map((o) => o.name)
+      : [],
+  }));
 
   return (
     <div className="space-y-6">

@@ -25,7 +25,8 @@
 
 import type { AuditActionInput } from "./ads-conversion-audit";
 
-export type Bucket = "calls" | "forms" | "signed" | "taps" | "other";
+export type Bucket = "calls" | "forms" | "signed" | "qualified" | "taps" | "other";
+export const BUCKETS: Bucket[] = ["calls", "signed", "forms", "qualified", "taps", "other"];
 
 export const RECON_RULES = {
   missingShare: 0.5, // Google calls below half of CallRail's = missing
@@ -34,41 +35,39 @@ export const RECON_RULES = {
   overMinGap: 3, // … and by at least this many = over-counting
 };
 
-// Names people give imported actions ("CallRail - Signed", "Qualified Call",
-// "CallRail Calls") say more than their type: CallRail's Google Ads
-// integration uploads them as click/call imports with a DEFAULT category.
+// Checked live against CallRail and Google Ads (Dec 2026, Weinstein / McDougall /
+// Atlanta): CallRail's uploads arrive as UPLOAD_* actions whose category is
+// whatever was picked at setup — "First Time Phone Call" came in as CONTACT,
+// "Repeat Phone Call" as DEFAULT. So for uploads the name decides and they are
+// never taps; Google-hosted lead forms never reach CallRail, so they aren't
+// compared; repeat calls aren't first-time calls; and "qualified" isn't signed.
 const SIGNED_NAME = /\b(signed|retain(ed|er)?|hired|new case)\b/i;
+const QUALIFIED_NAME = /\bqualified\b/i;
+const REPEAT_NAME = /\brepeat\b/i;
 const TAP_NAME = /\b(tap|click|tel)\b/i;
 const CALL_NAME = /\bcalls?\b/i;
 const FORM_NAME = /\b(form|submi\w*)\b/i;
 
-export function bucketFor(a: Pick<AuditActionInput, "type" | "category"> & { name?: string }): Bucket {
+export function bucketFor(a: Pick<AuditActionInput, "type" | "category"> & { name?: string; origin?: string }): Bucket {
   const t = a.type;
   const c = a.category;
   const name = a.name ?? "";
-  if (
-    c === "QUALIFIED_LEAD" ||
-    c === "CONVERTED_LEAD" ||
-    c === "IMPORTED_LEAD" ||
-    /QUALIFY_LEAD|CLOSE_CONVERT_LEAD/.test(t) ||
-    SIGNED_NAME.test(name)
-  ) {
-    return "signed";
+  const upload = t.startsWith("UPLOAD");
+  if (REPEAT_NAME.test(name)) return "other";
+  if (c === "CONVERTED_LEAD" || /CLOSE_CONVERT_LEAD/.test(t) || SIGNED_NAME.test(name)) return "signed";
+  if (c === "QUALIFIED_LEAD" || /QUALIFY_LEAD/.test(t) || (upload && QUALIFIED_NAME.test(name))) return "qualified";
+  if (upload) {
+    if (t === "UPLOAD_CALLS" || CALL_NAME.test(name) || c === "PHONE_CALL_LEAD") return "calls";
+    if (FORM_NAME.test(name) || c === "SUBMIT_LEAD_FORM") return "forms";
+    return "other";
   }
   if (t === "CLICK_TO_CALL" || /CLICKS_TO_CALL/.test(t) || c === "CONTACT") return "taps";
-  if (t === "AD_CALL" || t === "WEBSITE_CALL" || t === "UPLOAD_CALLS" || t === "SMART_CAMPAIGN_TRACKED_CALLS" || c === "PHONE_CALL_LEAD") {
+  if (t === "AD_CALL" || t === "WEBSITE_CALL" || t === "SMART_CAMPAIGN_TRACKED_CALLS" || c === "PHONE_CALL_LEAD") {
     return "calls";
   }
-  if (
-    c === "SUBMIT_LEAD_FORM" ||
-    c === "BOOK_APPOINTMENT" ||
-    c === "REQUEST_QUOTE" ||
-    c === "SIGNUP" ||
-    t === "LEAD_FORM_SUBMIT" ||
-    /GENERATE_LEAD/.test(t)
-  ) {
-    return "forms";
-  }
+  const formish =
+    c === "SUBMIT_LEAD_FORM" || c === "BOOK_APPOINTMENT" || c === "REQUEST_QUOTE" || c === "SIGNUP" || t === "LEAD_FORM_SUBMIT" || /GENERATE_LEAD/.test(t);
+  if (formish) return a.origin === "GOOGLE_HOSTED" || t === "LEAD_FORM_SUBMIT" ? "other" : "forms";
   // Type and category say nothing specific — fall back to the name.
   if (TAP_NAME.test(name)) return "taps";
   if (CALL_NAME.test(name)) return "calls";
@@ -83,7 +82,7 @@ export type GoogleBuckets = Record<Bucket, { count: number; recorded: number; ac
 
 export function googleBuckets(actions: AuditActionInput[]): GoogleBuckets {
   const out = Object.fromEntries(
-    (["calls", "forms", "signed", "taps", "other"] as Bucket[]).map((b) => [b, { count: 0, recorded: 0, actions: [] }]),
+    BUCKETS.map((b) => [b, { count: 0, recorded: 0, actions: [] }]),
   ) as unknown as GoogleBuckets;
   for (const a of actions) {
     const b = out[bucketFor(a)];

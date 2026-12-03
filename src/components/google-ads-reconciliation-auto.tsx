@@ -5,16 +5,18 @@ import { ChevronRight } from "lucide-react";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { fetchJson } from "@/lib/fetch-json";
 import {
+  BUCKETS,
   compareAccount,
   severity,
   worstStatus,
   type CompareStatus,
   type Comparison,
+  type Bucket,
   type GoogleBuckets,
 } from "@/lib/ads-reconciliation-auto";
 import { cn } from "@/lib/utils";
 
-type Account = { id: string; name: string; hasCallrail: boolean };
+type Account = { id: string; name: string; hasCallrail: boolean; trackerFilters: string[]; gmbCountedAsPpc: boolean; sharesCallrailWith: string[] };
 type CallrailSide = { calls: number; signed: number };
 type Loaded =
   | { state: "loading" }
@@ -32,6 +34,15 @@ const STATUS: Record<CompareStatus, { label: string; cls: string }> = {
   ok: { label: "In line", cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" },
   info: { label: "In line", cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" },
   no_data: { label: "No CallRail", cls: "bg-muted text-muted-foreground" },
+};
+
+const BUCKET_LABEL: Record<Bucket, string> = {
+  calls: "calls",
+  signed: "signed",
+  forms: "forms",
+  qualified: "qualified (not compared)",
+  taps: "taps (not calls)",
+  other: "not compared",
 };
 
 const n1 = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(Math.round(n)) : n.toFixed(1));
@@ -200,12 +211,12 @@ export function GoogleAdsReconciliationAuto({
                         </ul>
                         <div className="text-muted-foreground">
                           Counted by Google in this window —{" "}
-                          {(["calls", "signed", "forms", "taps", "other"] as const)
+                          {BUCKETS
                             .filter((b) => l.google[b].actions.length > 0)
                             .map((b) => (
                               <span key={b} className="mr-3 inline-block">
                                 <span className="font-medium text-foreground">
-                                  {b === "taps" ? "taps (not calls)" : b === "other" ? "other" : b}:
+                                  {BUCKET_LABEL[b]}:
                                 </span>{" "}
                                 {l.google[b].actions
                                   .map((x) => `${x.name} ${n1(x.count)}${x.counted ? "" : " (secondary, not counted)"}`)
@@ -215,9 +226,22 @@ export function GoogleAdsReconciliationAuto({
                           {Object.values(l.google).every((b) => b.actions.length === 0) && "nothing."}
                         </div>
                         <div className="text-muted-foreground">
-                          CallRail side: this client&apos;s CallRail company from its PPC setup, calls on PPC and PMax
-                          trackers only (GMB trackers excluded; a call Google matched to an ad counts as PPC/PMax).
+                          CallRail side (from the PPC client setup): first-time calls on trackers named{" "}
+                          {a.trackerFilters.length ? a.trackerFilters.map((f) => `“${f}”`).join(", ") : "— none set, so nothing counts"}
+                          , plus GMB-tracker calls Google matched to one of this account&apos;s ads.
                         </div>
+                        {a.gmbCountedAsPpc && (
+                          <div className="text-amber-700 dark:text-amber-400">
+                            GMB trackers are in that list but this client has no GMB filter for them, so organic GMB calls
+                            count as PPC here. Set the GMB filter on the PPC client.
+                          </div>
+                        )}
+                        {a.sharesCallrailWith.length > 0 && (
+                          <div className="text-amber-700 dark:text-amber-400">
+                            Same CallRail company as {a.sharesCallrailWith.join(", ")} — unless the tracker names above are
+                            specific to this account, the other account&apos;s calls are counted here too.
+                          </div>
+                        )}
                         {l.formError && <div className="text-amber-700 dark:text-amber-400">CallRail forms: {l.formError}</div>}
                       </td>
                     </tr>
