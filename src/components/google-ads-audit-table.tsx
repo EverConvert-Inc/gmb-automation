@@ -116,12 +116,6 @@ function sortCampaigns(
   });
 }
 
-const STATUS_FILTERS = [
-  { value: "all", label: "Any status" },
-  { value: "ENABLED", label: "Enabled" },
-  { value: "PAUSED", label: "Paused" },
-] as const;
-type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 
 function unverifiedReason(u: FieldUnverified, type: string): string {
   if (u.reason === "not_applicable") return `doesn't apply to ${enumLabel(type)}`;
@@ -195,8 +189,9 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
   const [data, setData] = useState<Record<string, Breakdown>>({});
   const [query, setQuery] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<"all" | Verdict>("all");
-  // Live campaigns by default — paused ones aren't judged.
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ENABLED");
+  // Live campaigns by default — paused ones aren't judged, so they're hidden
+  // until asked for.
+  const [showPaused, setShowPaused] = useState(false);
   const [sort, setSort] = useState<SortKey>("status");
   const [loadingAll, setLoadingAll] = useState(false);
   // Accounts already requested, so a toggle during "Load all" can't double-fetch.
@@ -271,14 +266,18 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
   }
 
   const q = query.trim().toLowerCase();
-  const filtering = q !== "" || verdictFilter !== "all" || statusFilter !== "all";
+  const filtering = q !== "" || verdictFilter !== "all";
   function campaignVisible(c: CampaignSettings, v: CampaignVerdict | undefined): boolean {
     if (q && !c.name.toLowerCase().includes(q)) return false;
-    if (statusFilter !== "all" && c.status !== statusFilter) return false;
+    if (!showPaused && c.status !== "ENABLED") return false;
     if (verdictFilter !== "all" && v?.verdict !== verdictFilter) return false;
     return true;
   }
   const loadedCount = accounts.filter((a) => data[a.id]?.state === "done").length;
+  const pausedCount = accounts.reduce((n, a) => {
+    const d = data[a.id];
+    return n + (d?.state === "done" ? d.summary.notLive : 0);
+  }, 0);
 
   return (
     <div>
@@ -310,19 +309,29 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
             ))}
           </AdminSelect>
         </div>
-        <div className="w-full sm:w-36">
-          <AdminSelect
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            aria-label="Filter by campaign status"
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showPaused}
+          onClick={() => setShowPaused((v) => !v)}
+          className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm hover:bg-muted/50"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "relative inline-block h-4 w-7 rounded-full transition-colors",
+              showPaused ? "bg-brand" : "bg-muted-foreground/30",
+            )}
           >
-            {STATUS_FILTERS.map((f) => (
-              <option key={f.value} value={f.value}>
-                {f.label}
-              </option>
-            ))}
-          </AdminSelect>
-        </div>
+            <span
+              className={cn(
+                "absolute top-0.5 h-3 w-3 rounded-full bg-background shadow transition-all",
+                showPaused ? "left-3.5" : "left-0.5",
+              )}
+            />
+          </span>
+          Show paused{pausedCount > 0 && ` (${pausedCount})`}
+        </button>
         <div className="w-full sm:w-44">
           <AdminSelect value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort campaigns">
             {SORTS.map((o) => (
@@ -393,7 +402,7 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
                           {d.summary.evaluated + d.summary.review === 0
                             ? `· ${d.campaigns.length - d.summary.notLive} live campaigns · no standards matched`
                             : `· ${d.summary.compliancePct === null ? "nothing judged yet" : `${Math.round(d.summary.compliancePct * 100)}% compliant`} · ${d.summary.passed} pass · ${d.summary.errors} error${d.summary.review > 0 ? ` · ${d.summary.review} needs review` : ""} · ${d.summary.unmatched} unmatched`}
-                          {d.summary.notLive > 0 && ` · ${d.summary.notLive} paused (not checked)`}
+                          {d.summary.notLive > 0 && ` · ${d.summary.notLive} paused (not checked${showPaused ? "" : ", hidden"})`}
                         </span>
                       )}
                     </span>
@@ -575,7 +584,8 @@ export function GoogleAdsAuditTable({ accounts }: { accounts: Array<{ id: string
         <Link href="/ads/standards" className="underline hover:text-foreground">standards</Link>. Click a campaign with errors
         to see which settings are off. Needs review means it matched a standard but an enforced setting couldn&apos;t be
         judged (it doesn&apos;t apply to that campaign type, or Google returned no value), so it neither passes nor fails.
-        Compliance % counts pass and error only. Settings pulled live.
+        Compliance % counts pass and error only. Only live (enabled) campaigns are checked — paused ones are hidden
+        unless you turn on Show paused. Settings pulled live.
       </p>
     </div>
   );
