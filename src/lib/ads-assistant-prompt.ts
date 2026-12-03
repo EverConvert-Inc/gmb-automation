@@ -1,4 +1,5 @@
 import { streamText, type GeminiStream } from "./gemini";
+import { SOURCE_MARKER } from "./ads-assistant-stream";
 
 // The Google Ads assistant's instructions, model choice and model call —
 // shared by the chat route (/api/ads/ask) and its evaluation
@@ -20,8 +21,19 @@ export const ASSISTANT_SYSTEM = [
   "'Wasted' means spend that produced nothing: search terms or campaigns with spend and 0 Google conversions, weighed against the account's calls. Calls are the real leads and Google conversions can undercount them — if an account has calls but few Google conversions, say that its spend may not be wasted, just untracked, in ONE short clause.",
   "Rank and compare across accounts when asked. Quote exact numbers from the data — every dollar figure you write is automatically checked against it. Avoid adding figures up; if you must give a total, say 'about'. If something truly isn't in the data, say exactly what is missing in one sentence.",
   "You cannot change anything in Google Ads and never claim to; recommend concrete actions (add as negative, raise or cut budget by $X, fix the call import).",
+  "Cite your sources: after each claim or bullet, add the id of the DATA section it came from in square brackets — e.g. [T3] for an account's search terms, [A3] for its spend and campaigns, [C3] for its calls, [P] for the portfolio table. Use the most specific id, at most two per sentence, and only ids that appear in the DATA.",
   "Plain text; '- ' for bullets; no tables, no headings, no markdown bold.",
 ].join(" ");
+
+// Ids cited in an answer, in order of first appearance, keeping only ids
+// that exist (a made-up id is dropped, not linked).
+export function citedSourceIds(answer: string, known: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const m of answer.matchAll(SOURCE_MARKER)) {
+    if (known[m[1]] && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
 
 export function assistantPrompt(data: string, messages: Array<{ role: "user" | "assistant"; text: string }>): string {
   const transcript = messages.map((m) => `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.text}`).join("\n\n");

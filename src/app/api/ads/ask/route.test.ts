@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const buildAssistantContext = vi.fn(async () => ({ text: "DATA", portfolio: [], through: "2026-12-02" }));
+const SOURCES = { T3: { id: "T3", kind: "search-terms", title: "Hodgins & Kiber · Search terms, this week", url: "/ads/x/search-terms" } };
+const buildAssistantContext = vi.fn(async () => ({ text: "DATA $370", portfolio: [], through: "2026-12-02", sources: SOURCES }));
 const streamText = vi.fn();
 vi.mock("@/lib/ads-assistant-context", () => ({ buildAssistantContext }));
 vi.mock("@/lib/gemini", () => ({ streamText }));
@@ -30,10 +31,11 @@ describe("POST /api/ads/ask", () => {
   });
 
   it("streams real status lines, then the answer", async () => {
-    streamText.mockResolvedValue({ ok: true, chunks: gen(["Hodgins ", "wasted $370."]) });
+    streamText.mockResolvedValue({ ok: true, chunks: gen(["Hodgins ", "wasted $370 [T3] [Z9]."]) });
     const res = await ask("Which accounts wasted the most this week?");
+    const meta = { check: { checked: 1, matched: 1, unmatched: [] }, sources: [SOURCES.T3] };
     expect(await res.text()).toBe(
-      '\u0001Reading the accounts…\n\u0001Thinking it through…\nHodgins wasted $370.\u0002{"checked":1,"matched":0,"unmatched":["$370"]}',
+      `\u0001Reading the accounts…\n\u0001Thinking it through…\nHodgins wasted $370 [T3] [Z9].\u0002${JSON.stringify(meta)}`,
     );
     expect(buildAssistantContext).toHaveBeenCalledOnce();
   });

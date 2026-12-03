@@ -3,6 +3,7 @@ import { buildAssistantContext } from "@/lib/ads-assistant-context";
 import { assistantPrompt, streamAnswer } from "@/lib/ads-assistant-prompt";
 import { buildEvalCases, gradeAnswer } from "@/lib/ads-assistant-eval";
 import { factCheck } from "@/lib/ads-assistant-factcheck";
+import { stripSourceMarkers } from "@/lib/ads-assistant-stream";
 import { yesterdayIsoEastern } from "@/lib/date-utils";
 import { stringifyError } from "@/lib/leads/sync";
 
@@ -41,7 +42,8 @@ export async function GET(req: Request) {
         }
         let answer = "";
         for await (const t of stream.chunks) answer += t;
-        const grade = gradeAnswer(c, answer, allNames);
+        // Source markers ("[T3]") aren't part of the answer being graded.
+        const grade = gradeAnswer(c, stripSourceMarkers(answer), allNames);
         const figures = factCheck(answer, ctx.text);
         return {
           id: c.id,

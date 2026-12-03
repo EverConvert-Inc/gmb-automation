@@ -22,6 +22,10 @@ export const ThreadMessages = z
         check: z
           .object({ checked: z.number(), matched: z.number(), unmatched: z.array(z.string()).max(50) })
           .optional(),
+        sources: z
+          .array(z.object({ id: z.string().max(10), kind: z.string().max(20), title: z.string().max(200), url: z.string().max(500) }))
+          .max(40)
+          .optional(),
       }),
     ]),
   )

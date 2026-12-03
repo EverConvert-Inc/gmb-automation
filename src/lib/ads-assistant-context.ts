@@ -43,7 +43,17 @@ export type PortfolioRow = {
   deadCampaignSpend7: number;
 };
 
-export type AssistantContext = { text: string; portfolio: PortfolioRow[]; through: string };
+// A page in the dashboard that backs part of the DATA, cited by id in
+// answers ("[T3]") and turned into a link under the answer.
+export type SourceKind = "portfolio" | "overview" | "search-terms" | "calls" | "health";
+export type AssistantSource = { id: string; kind: SourceKind; title: string; url: string };
+
+export type AssistantContext = {
+  text: string;
+  portfolio: PortfolioRow[];
+  through: string;
+  sources: Record<string, AssistantSource>;
+};
 
 export async function buildAssistantContext(through: string): Promise<AssistantContext> {
   const w0 = addDays(through, -6); // this week: w0..through
@@ -126,12 +136,34 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
     `DATA through ${through} (yesterday, Eastern). This week = ${w0}..${through}. Last week = ${p0}..${addDays(w0, -1)}. 30 days = ${m0}..${through}. Previous 30 days = ${mp0}..${addDays(m0, -1)}.`,
     "Money in USD. conv = Google Ads conversions. calls = CallRail first-time calls from PPC + PMax (GMB excluded) — the real leads. signed = CallRail Signed-tagged calls (tagging lags). Search terms come from Search campaigns only; PMax spend has no terms.",
     "",
-    "PORTFOLIO — this week (last week in brackets), per account:",
+    "Every section names its source ids in [brackets]; cite them after claims.",
+    "PORTFOLIO [P] — this week (last week in brackets), per account:",
     "account | spend | calls | Google conv | cost per call | spend on search terms with 0 conv this week | spend on campaigns with 0 conv this week",
   ];
   const accountLines: string[] = [];
   const portfolio: PortfolioRow[] = [];
+  const sources: Record<string, AssistantSource> = {
+    P: { id: "P", kind: "portfolio", title: "All accounts · Morning brief", url: "/ads/brief" },
+  };
+  let n = 0;
   for (const c of sorted) {
+    n += 1;
+    const weekQs = `from=${w0}&to=${through}`;
+    const src = { overview: `A${n}`, terms: `T${n}`, calls: `C${n}`, health: `H${n}` };
+    sources[src.overview] = {
+      id: src.overview,
+      kind: "overview",
+      title: `${c.name} · Overview, this week`,
+      url: `/ads/overview?account=${c.id}&status=all&${weekQs}`,
+    };
+    sources[src.terms] = {
+      id: src.terms,
+      kind: "search-terms",
+      title: `${c.name} · Search terms, this week`,
+      url: `/ads/${c.id}/search-terms?${weekQs}&compare=wow`,
+    };
+    sources[src.calls] = { id: src.calls, kind: "calls", title: `${c.name} · Calls (CallRail)`, url: `/call-quality?${weekQs}` };
+    sources[src.health] = { id: src.health, kind: "health", title: `${c.name} · Account health`, url: "/ads" };
     const camps = campaignsBy.get(c.id) ?? [];
     const sum = (rows: typeof camps, f: keyof (typeof camps)[number]) => rows.reduce((s, r) => s + Number(r[f] ?? 0), 0);
     const spend7 = d(sum(camps, "cost7"));
@@ -155,12 +187,14 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
       deadCampaignSpend7: deadCamps,
     });
     out.push(
-      `${c.name} | $${spend7} [$${spendP7}] | ${c7 ?? "no CallRail"}${cP7 !== null ? ` [${cP7}]` : ""} | ${conv7} [${convP7}] | ${c7 ? `$${Math.round(spend7 / c7)}` : "—"}${cP7 ? ` [$${Math.round(spendP7 / cP7)}]` : ""} | $${deadTerms} | $${deadCamps}`,
+      `${c.name} [${src.overview}] | $${spend7} [$${spendP7}] | ${c7 ?? "no CallRail"}${cP7 !== null ? ` [${cP7}]` : ""} | ${conv7} [${convP7}] | ${c7 ? `$${Math.round(spend7 / c7)}` : "—"}${cP7 ? ` [$${Math.round(spendP7 / cP7)}]` : ""} | $${deadTerms} | $${deadCamps}`,
     );
 
     const h = healthBy.get(c.id);
     const b = briefBy.get(c.id);
-    accountLines.push(`## ${c.name}`);
+    accountLines.push(
+      `## ${c.name} — sources: [${src.overview}] spend, campaigns & daily figures · [${src.terms}] search terms · [${src.calls}] calls · [${src.health}] budget, impression share & account health`,
+    );
     if (h) {
       accountLines.push(
         `Month to date: spend $${Math.round(h.mtdSpend)}, current daily budget $${Math.round(h.dailyBudget)}` +
@@ -198,5 +232,5 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
     accountLines.push("");
   }
   out.push("", "ACCOUNTS:", ...accountLines);
-  return { text: out.join("\n"), portfolio, through };
+  return { text: out.join("\n"), portfolio, through, sources };
 }

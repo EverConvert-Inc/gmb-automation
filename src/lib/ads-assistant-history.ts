@@ -12,6 +12,7 @@ export type SavedReply = {
   status: "streaming" | "complete" | "error";
   error?: string;
   check?: { checked: number; matched: number; unmatched: string[] };
+  sources?: Array<{ id: string; kind: string; title: string; url: string }>;
 };
 export type SavedMsg = SavedQuestion | SavedReply;
 

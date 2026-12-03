@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildAssistantContext } from "@/lib/ads-assistant-context";
-import { assistantPrompt, streamAnswer } from "@/lib/ads-assistant-prompt";
-import { CHECK_MARK, STREAM_ERROR_MARK, statusLine } from "@/lib/ads-assistant-stream";
+import { assistantPrompt, citedSourceIds, streamAnswer } from "@/lib/ads-assistant-prompt";
+import { META_MARK, STREAM_ERROR_MARK, statusLine, type AnswerMeta } from "@/lib/ads-assistant-stream";
 import { factCheck } from "@/lib/ads-assistant-factcheck";
 import { quickIntent, quickReply } from "@/lib/ads-assistant-intent";
 import { yesterdayIsoEastern } from "@/lib/date-utils";
@@ -55,7 +55,8 @@ export async function POST(req: Request) {
       const send = (t: string) => controller.enqueue(encoder.encode(t));
       try {
         send(statusLine("Reading the accounts…"));
-        const data = (await buildAssistantContext(yesterdayIsoEastern())).text;
+        const ctx = await buildAssistantContext(yesterdayIsoEastern());
+        const data = ctx.text;
         const prompt = assistantPrompt(data, messages);
         send(statusLine("Thinking it through…"));
         const result = await streamAnswer(prompt);
@@ -68,8 +69,12 @@ export async function POST(req: Request) {
           answer += text;
           send(text);
         }
-        // Every dollar figure in the answer, looked up in the data it was given.
-        send(`${CHECK_MARK}${JSON.stringify(factCheck(answer, data))}`);
+        // The dashboard pages it cited, in order — made-up ids are dropped.
+        const meta: AnswerMeta = {
+          check: factCheck(answer, data),
+          sources: citedSourceIds(answer, ctx.sources).map((id) => ctx.sources[id]),
+        };
+        send(`${META_MARK}${JSON.stringify(meta)}`);
       } catch (err) {
         send(`${STREAM_ERROR_MARK}${stringifyError(err)}`);
       } finally {

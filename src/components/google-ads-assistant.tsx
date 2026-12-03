@@ -1,10 +1,28 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Copy, History as HistoryIcon, MessageCircle, RotateCcw, SquarePen, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Copy,
+  HeartPulse,
+  History as HistoryIcon,
+  LayoutDashboard,
+  MessageCircle,
+  Newspaper,
+  Phone,
+  RotateCcw,
+  Search,
+  SquarePen,
+  Trash2,
+  X,
+} from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { splitStream, STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
+import { SOURCE_MARKER, splitStream, STREAM_ERROR_MARK, stripSourceMarkers, type CitedSource } from "@/lib/ads-assistant-stream";
 import { isQuickReply } from "@/lib/ads-assistant-intent";
 import { HISTORY_KEY, normalizeMessages, parseHistory, relativeTime, type SavedMsg } from "@/lib/ads-assistant-history";
 import type { ThreadSummary } from "@/lib/queries-ads-assistant-threads";
@@ -20,6 +38,8 @@ type Reply = {
   activity?: string;
   // The fact-check of the answer's dollar figures against the data.
   check?: { checked: number; matched: number; unmatched: string[] };
+  // Dashboard pages the answer cited, numbered in order of first use.
+  sources?: CitedSource[];
 };
 type Msg = Question | Reply;
 type Phase = "closed" | "open" | "closing";
@@ -79,9 +99,60 @@ function Figures({ text }: { text: string }) {
   );
 }
 
-// Plain-text answer with "- " bullets. No HTML is ever injected.
-function AnswerText({ text }: { text: string }) {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+const SOURCE_ICON: Record<string, typeof Search> = {
+  portfolio: Newspaper,
+  overview: LayoutDashboard,
+  "search-terms": Search,
+  calls: Phone,
+  health: HeartPulse,
+};
+
+type Citing = {
+  // Citation number per source id, in order of first appearance.
+  numbers: Map<string, number>;
+  // Known once the answer completes; until then markers aren't links yet.
+  sources: Map<string, CitedSource> | null;
+};
+
+// A line of answer text with its source markers ("[T3]") turned into small
+// numbered links. Ids the server didn't recognise are dropped once complete.
+function CitedText({ text, citing }: { text: string; citing: Citing }) {
+  const parts = text.split(/\s?\[([A-Z]{1,2}\d{0,3})\]/g);
+  return (
+    <>
+      {parts.map((p, i) => {
+        if (i % 2 === 0) return <Figures key={i} text={p} />;
+        const n = citing.numbers.get(p);
+        const src = citing.sources?.get(p);
+        if (!n || (citing.sources && !src)) return null;
+        const chip =
+          "ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1 align-[1px] text-[10px] font-medium tabular-nums text-muted-foreground";
+        return src ? (
+          <Link key={i} href={src.url} title={src.title} aria-label={`Source ${n}: ${src.title}`} className={cn(chip, "hover:bg-brand/15 hover:text-foreground")}>
+            {n}
+          </Link>
+        ) : (
+          <span key={i} className={chip}>
+            {n}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+// Plain-text answer with "- " bullets and cited sources. No HTML is ever injected.
+function AnswerText({ text, sources, streaming }: { text: string; sources?: CitedSource[]; streaming: boolean }) {
+  // While streaming, hide a marker that's only partly arrived ("[T").
+  const shown = streaming ? text.replace(/\[[A-Z]{0,2}\d{0,3}$/, "") : text;
+  const known = sources ? new Map(sources.map((s) => [s.id, s])) : null;
+  const numbers = new Map<string, number>();
+  for (const m of shown.matchAll(SOURCE_MARKER)) {
+    if (known && !known.has(m[1])) continue;
+    if (!numbers.has(m[1])) numbers.set(m[1], numbers.size + 1);
+  }
+  const citing: Citing = { numbers, sources: streaming ? null : known ?? new Map() };
+  const lines = shown.split("\n").map((l) => l.trim()).filter(Boolean);
   return (
     <div className="space-y-2 text-[13.5px] leading-relaxed text-foreground/90">
       {lines.map((l, i) =>
@@ -89,14 +160,61 @@ function AnswerText({ text }: { text: string }) {
           <div key={i} className="flex gap-2.5 pl-0.5">
             <span aria-hidden className="mt-[0.62em] h-1 w-1 shrink-0 rounded-full bg-brand" />
             <span>
-              <Figures text={l.slice(2)} />
+              <CitedText text={l.slice(2)} citing={citing} />
             </span>
           </div>
         ) : (
           <p key={i}>
-            <Figures text={l} />
+            <CitedText text={l} citing={citing} />
           </p>
         ),
+      )}
+    </div>
+  );
+}
+
+// "Sources · 3" under a finished answer; opens into the dashboard pages the
+// answer cited, numbered like its markers.
+function SourcesList({ sources }: { sources: CitedSource[] }) {
+  const [open, setOpen] = useState(false);
+  if (sources.length === 0) return null;
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="-ml-1.5 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
+      >
+        <span className="flex -space-x-1">
+          {sources.slice(0, 3).map((s) => {
+            const Icon = SOURCE_ICON[s.kind] ?? LayoutDashboard;
+            return (
+              <span key={s.id} className="grid h-4 w-4 place-items-center rounded-full border bg-background">
+                <Icon aria-hidden className="h-2.5 w-2.5" />
+              </span>
+            );
+          })}
+        </span>
+        Sources · {sources.length}
+        <ChevronDown aria-hidden className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <ol className="mt-1 space-y-0.5">
+          {sources.map((s, i) => {
+            const Icon = SOURCE_ICON[s.kind] ?? LayoutDashboard;
+            return (
+              <li key={s.id}>
+                <Link href={s.url} className="flex items-center gap-2 rounded-md px-1.5 py-1 text-[12px] hover:bg-muted">
+                  <span className="w-3 text-right text-[10px] tabular-nums text-muted-foreground">{i + 1}</span>
+                  <Icon aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{s.title}</span>
+                  <span className="ml-auto shrink-0 text-[10.5px] text-muted-foreground">EverConvert dashboard</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ol>
       )}
     </div>
   );
@@ -360,6 +478,7 @@ export function GoogleAdsAssistant() {
     let streamDone = false;
     let streamError: string | null = null;
     let check: Reply["check"] | undefined;
+    let sources: CitedSource[] | undefined;
     let frame = 0;
     let last = performance.now();
 
@@ -380,7 +499,7 @@ export function GoogleAdsAssistant() {
           streamError
             ? { text: received, status: "error", error: streamError }
             : received.trim()
-              ? { text: received, status: "complete", ...(check ? { check } : {}) }
+              ? { text: received, status: "complete", ...(check ? { check } : {}), ...(sources ? { sources } : {}) }
               : { text: "", status: "error", error: "Empty answer — try rephrasing." },
         );
         inputRef.current?.focus();
@@ -422,7 +541,10 @@ export function GoogleAdsAssistant() {
         const cut = raw.indexOf(STREAM_ERROR_MARK);
         const parts = splitStream(cut === -1 ? raw : raw.slice(0, cut));
         received = parts.text;
-        if (parts.check) check = parts.check;
+        if (parts.meta) {
+          check = parts.meta.check;
+          sources = parts.meta.sources;
+        }
         if (parts.status && parts.status !== activity) {
           activity = parts.status;
           patchReply({ activity });
@@ -609,8 +731,9 @@ export function GoogleAdsAssistant() {
                         <ThinkingShimmer>{a.activity ?? "Thinking…"}</ThinkingShimmer>
                       </div>
                     ) : (
-                      a.text && <AnswerText text={a.text} />
+                      a.text && <AnswerText text={a.text} sources={a.sources} streaming={a.status === "streaming"} />
                     )}
+                    {a.status === "complete" && a.sources && <SourcesList sources={a.sources} />}
                     {a.status === "complete" && a.check && <FactCheckLine check={a.check} />}
                     {a.status === "error" && (
                       <p className="mt-2 text-[13px] text-red-700 dark:text-red-400">{a.error}</p>
@@ -618,7 +741,7 @@ export function GoogleAdsAssistant() {
                     {a.status !== "streaming" && !(a.status === "complete" && isQuickReply(a.text)) && (
                       <div className="answer-actions-in -ml-1.5 mt-2 flex items-center gap-0.5">
                         {a.status === "complete" && (
-                          <ActionButton onClick={() => void copy(a.text, t.index)} label="Copy answer">
+                          <ActionButton onClick={() => void copy(stripSourceMarkers(a.text), t.index)} label="Copy answer">
                             {copied === t.index ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                             {copied === t.index ? "Copied" : "Copy"}
                           </ActionButton>
