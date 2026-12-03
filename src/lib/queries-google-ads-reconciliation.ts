@@ -13,6 +13,7 @@ import { getConversionAudit } from "./queries-ads-dashboard";
 import { getCallQualityByClientReport } from "./queries-call-quality";
 import { getMappingsForClient } from "./queries-google-ads-reconciliation-mappings";
 import { stringifyError } from "./leads/sync";
+import { googleBuckets, type GoogleBuckets } from "./ads-reconciliation-auto";
 
 export type ReconciliationResult =
   | {
@@ -117,4 +118,51 @@ export async function getConversionActionOptions(clientId: string): Promise<Conv
     .map((a) => ({ id: a.id, name: a.name || a.id, conversions: a.conversions }))
     .sort((a, b) => b.conversions - a.conversions || a.name.localeCompare(b.name));
   return { ok: true, actions };
+}
+
+// ---- Automatic reconciliation (no mappings needed) -------------------------
+
+export type AutoGoogleSide =
+  | { ok: true; google: GoogleBuckets; forms: number | null; formError: string | null }
+  | { ok: false; error: string };
+
+// Google's side for one account — its counted conversions sorted into calls /
+// forms / signed / taps (live, via the conversion audit) — plus CallRail's
+// form-submission count (live, company-wide). CallRail calls and signed cases
+// come from the synced data and are read once for all accounts by the page.
+export async function getAutoReconGoogleSide(clientId: string, from: string, to: string): Promise<AutoGoogleSide> {
+  const [audit, [client]] = await Promise.all([
+    getConversionAudit(clientId, { from, to }, null),
+    db.select({ companyId: ppcClients.callrailCompanyId }).from(ppcClients).where(eq(ppcClients.id, clientId)),
+  ]);
+  if (!audit.ok) return { ok: false, error: audit.error };
+  let forms: number | null = null;
+  let formError: string | null = null;
+  if (client?.companyId) {
+    try {
+      forms = await pullFormSubmissionCount(client.companyId, from, to);
+    } catch (e) {
+      formError = stringifyError(e);
+    }
+  }
+  return { ok: true, google: googleBuckets(audit.audit.actions), forms, formError };
+}
+
+// CallRail calls (first-time) and signed cases per account for the window,
+// PPC + PMax (GMB excluded) — one read for every account.
+export async function getCallrailByAccount(
+  from: string,
+  to: string,
+): Promise<Record<string, { calls: number; signed: number }>> {
+  const report = await getCallQualityByClientReport({ from, to });
+  const out: Record<string, { calls: number; signed: number }> = {};
+  for (const ch of ["PPC", "PMax"] as const) {
+    for (const r of report.clients[ch] ?? []) {
+      const cur = out[r.clientId] ?? { calls: 0, signed: 0 };
+      cur.calls += r.firstTimeCalls ?? 0;
+      cur.signed += r.real ?? 0;
+      out[r.clientId] = cur;
+    }
+  }
+  return out;
 }

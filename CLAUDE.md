@@ -202,6 +202,12 @@ classification. A non-match falls back to tracker-name classification.
   `ads-morning-brief` (13:00 UTC) via `ADS_BRIEF_SLACK_WEBHOOK_URL`. Headline suggestions
   (`src/lib/ads-headlines.ts`, Gemini) are drafts re-checked for length and bar-rule
   claims; nothing is ever written to Google Ads.
+- **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
+  automatic for every account — Google's counted conversions sorted by each action's
+  type/category into calls / signed / forms / taps, against CallRail first-time calls and
+  Signed calls (PPC + PMax) and company-wide forms. Taps (click-to-call, CONTACT) never
+  count as calls. Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
+  comparisons".
 - **Assistant chat** (every `/ads/*` page, `src/app/ads/layout.tsx` →
   `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in
   `src/lib/ads-assistant-context.ts` (campaigns 30d vs prior 30d, 14 days of daily

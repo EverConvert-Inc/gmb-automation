@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { Card, CardContent } from "@/components/ui/card";
 import { GoogleAdsReconciliationFilters } from "@/components/google-ads-reconciliation-filters";
+import { GoogleAdsReconciliationAuto } from "@/components/google-ads-reconciliation-auto";
 import { GoogleAdsReconciliationTable } from "@/components/google-ads-reconciliation-table";
+import { getCallrailByAccount } from "@/lib/queries-google-ads-reconciliation";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
 import { db } from "@/lib/db/client";
 import { ppcClients } from "@/lib/db/schema";
@@ -10,6 +12,10 @@ import { ppcClients } from "@/lib/db/schema";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Google Ads — Reconciliation" };
 
+// Does Google Ads count the leads CallRail actually got? For every account,
+// automatically: Google's calls, signed leads and forms (sorted by each
+// conversion action's own type and category) against CallRail's, worst first.
+// Hand-made mappings remain as custom comparisons below.
 export default async function GoogleAdsReconciliationPage({
   searchParams,
 }: {
@@ -20,11 +26,15 @@ export default async function GoogleAdsReconciliationPage({
   const to = yesterdayIsoEastern();
   const from = daysAgoIsoEastern(days);
 
-  const accounts = await db
-    .select({ id: ppcClients.id, name: ppcClients.name })
-    .from(ppcClients)
-    .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
-    .orderBy(asc(ppcClients.name));
+  const [accounts, callrail] = await Promise.all([
+    db
+      .select({ id: ppcClients.id, name: ppcClients.name, companyId: ppcClients.callrailCompanyId })
+      .from(ppcClients)
+      .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
+      .orderBy(asc(ppcClients.name)),
+    getCallrailByAccount(from, to),
+  ]);
+  const autoAccounts = accounts.map((a) => ({ id: a.id, name: a.name, hasCallrail: Boolean(a.companyId) }));
 
   return (
     <div className="space-y-6">
@@ -32,10 +42,10 @@ export default async function GoogleAdsReconciliationPage({
         <div>
           <div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Google Ads</div>
           <h1 className="font-display text-3xl font-bold tracking-tight">Reconciliation</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Checks each account&apos;s Google Ads conversion counts against the CallRail source they&apos;re mapped to, so
-            drift between what Ads reports and what actually came through is visible. Expand an account to see its rows and
-            set up mappings.
+          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+            Does Google Ads count the leads CallRail actually got? For every account, automatically: the calls, signed
+            leads and form fills Google counted against what CallRail saw — worst first. When calls are missing from
+            Google, Smart Bidding is optimising without most of your leads.
           </p>
         </div>
         <GoogleAdsReconciliationFilters days={days} />
@@ -43,17 +53,34 @@ export default async function GoogleAdsReconciliationPage({
 
       <Card>
         <CardContent className="p-0">
-          {/* Keyed on the window so changing it remounts the table — client
-              state survives a search-param change and would otherwise keep
-              the old window's loaded counts. */}
-          <GoogleAdsReconciliationTable key={`${from}|${to}`} accounts={accounts} from={from} to={to} />
+          <GoogleAdsReconciliationAuto key={`${from}|${to}`} accounts={autoAccounts} callrail={callrail} from={from} to={to} />
         </CardContent>
       </Card>
 
-      <p className="text-xs text-muted-foreground">
-        Window: {from} → {to}. Google Ads conversions and CallRail form counts are pulled live; first-time calls and
-        signed leads come from the synced CallRail data (PPC + PMax, GMB excluded).
-      </p>
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <p>
+          Calls: Google&apos;s call conversions (calls from ads, website calls, imported calls — taps on a number don&apos;t
+          count) vs CallRail first-time calls from PPC + PMax. Google is normally a little lower (it only counts calls past
+          its length setting); under half is flagged as missing, 25%+ over as double counting.
+        </p>
+        <p>
+          Signed: Google&apos;s qualified / converted / imported leads vs CallRail&apos;s Signed-tagged calls. *Forms:
+          CallRail counts the whole company, organic included, so only Google counting more than CallRail saw is
+          flagged. Click an account for exactly which Google actions were counted.
+        </p>
+      </div>
+
+      <details className="group rounded-lg border">
+        <summary className="cursor-pointer select-none px-4 py-3 text-sm font-medium">
+          Custom comparisons
+          <span className="ml-2 font-normal text-muted-foreground">
+            map one specific Google action to a CallRail source, for accounts the automatic match doesn&apos;t fit
+          </span>
+        </summary>
+        <div className="border-t">
+          <GoogleAdsReconciliationTable key={`${from}|${to}`} accounts={accounts.map((a) => ({ id: a.id, name: a.name }))} from={from} to={to} />
+        </div>
+      </details>
     </div>
   );
 }

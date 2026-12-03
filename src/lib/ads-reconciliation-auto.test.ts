@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { bucketFor, compareAccount, googleBuckets, worstStatus } from "./ads-reconciliation-auto";
+import type { AuditActionInput } from "./ads-conversion-audit";
+
+const action = (name: string, type: string, category: string, conversions: number): AuditActionInput => ({
+  id: name,
+  name,
+  listed: true,
+  status: "ENABLED",
+  type,
+  category,
+  origin: "",
+  primaryForGoal: true,
+  includeInConversionsMetric: true,
+  conversions,
+  allConversions: conversions,
+  priorConversions: 0,
+  byChannel: {},
+});
+
+describe("bucketFor", () => {
+  it("sorts actions by what they count", () => {
+    expect(bucketFor({ type: "AD_CALL", category: "PHONE_CALL_LEAD" })).toBe("calls");
+    expect(bucketFor({ type: "WEBSITE_CALL", category: "PHONE_CALL_LEAD" })).toBe("calls");
+    expect(bucketFor({ type: "UPLOAD_CALLS", category: "DEFAULT" })).toBe("calls");
+    expect(bucketFor({ type: "CLICK_TO_CALL", category: "PHONE_CALL_LEAD" })).toBe("taps");
+    expect(bucketFor({ type: "WEBPAGE", category: "CONTACT" })).toBe("taps");
+    expect(bucketFor({ type: "WEBPAGE", category: "SUBMIT_LEAD_FORM" })).toBe("forms");
+    expect(bucketFor({ type: "LEAD_FORM_SUBMIT", category: "DEFAULT" })).toBe("forms");
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "CONVERTED_LEAD" })).toBe("signed");
+    expect(bucketFor({ type: "UPLOAD_CLICKS", category: "QUALIFIED_LEAD" })).toBe("signed");
+    expect(bucketFor({ type: "WEBPAGE", category: "PAGE_VIEW" })).toBe("other");
+  });
+});
+
+describe("compareAccount", () => {
+  const g = (calls: number, forms = 0, signed = 0) =>
+    googleBuckets([
+      action("Calls from ads", "AD_CALL", "PHONE_CALL_LEAD", calls),
+      action("Form", "WEBPAGE", "SUBMIT_LEAD_FORM", forms),
+      action("Signed import", "UPLOAD_CLICKS", "CONVERTED_LEAD", signed),
+      action("Tap", "CLICK_TO_CALL", "PHONE_CALL_LEAD", 9),
+    ]);
+
+  it("McDougall: 0.5 of 10 calls is missing", () => {
+    const [calls] = compareAccount(g(0.5), { calls: 10, signed: 0, forms: 3 });
+    expect(calls).toMatchObject({ status: "missing", google: 0.5, callrail: 10 });
+    expect(calls.text).toBe("Google counted 0.5 of 10 calls (95% missing) — calls aren't reaching Google.");
+  });
+
+  it("taps never count as calls", () => {
+    expect(g(0).calls.count).toBe(0);
+    expect(g(0).taps.count).toBe(9);
+  });
+
+  it("flags double counting, and signed cases that aren't imported", () => {
+    const r = compareAccount(g(20, 0, 0), { calls: 10, signed: 2, forms: 0 });
+    expect(r.map((x) => x.status)).toEqual(["over", "not_imported", "info"]);
+    expect(worstStatus(r)).toBe("over");
+  });
+
+  it("calls a slightly lower Google count in line, and only flags forms when Google counts more", () => {
+    const r = compareAccount(g(8, 2, 1), { calls: 10, signed: 1, forms: 12 });
+    expect(r.map((x) => x.status)).toEqual(["ok", "ok", "info"]);
+    expect(compareAccount(g(8, 9), { calls: 10, signed: 0, forms: 2 })[2].status).toBe("over");
+  });
+
+  it("no CallRail linked", () => {
+    expect(compareAccount(g(3), { calls: null, signed: null, forms: null }).map((x) => x.status)).toEqual([
+      "no_data",
+      "no_data",
+      "no_data",
+    ]);
+  });
+});
