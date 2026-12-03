@@ -16,8 +16,16 @@ import {
 } from "@/lib/ads-reconciliation-auto";
 import { cn } from "@/lib/utils";
 
-type Account = { id: string; name: string; hasCallrail: boolean; trackerFilters: string[]; gmbCountedAsPpc: boolean; sharesCallrailWith: string[] };
-type CallrailSide = { calls: number; signed: number };
+type Account = {
+  id: string;
+  name: string;
+  hasCallrail: boolean;
+  junkTags: string[];
+  trackerFilters: string[];
+  gmbCountedAsPpc: boolean;
+  sharesCallrailWith: string[];
+};
+type CallrailSide = { calls: number; junk: number; signed: number };
 type Loaded =
   | { state: "loading" }
   | { state: "error"; error: string }
@@ -27,10 +35,14 @@ const CONCURRENCY = 4;
 const TH = "whitespace-nowrap px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground";
 const TD = "px-3 py-2";
 
+// Amber, not red: these are tracking set-up issues to fix, not emergencies.
+const WARN = "bg-amber-500/10 text-amber-700 dark:text-amber-400";
 const STATUS: Record<CompareStatus, { label: string; cls: string }> = {
-  missing: { label: "Missing calls", cls: "bg-red-500/10 text-red-700 dark:text-red-400" },
-  over: { label: "Double counting", cls: "bg-amber-500/10 text-amber-700 dark:text-amber-400" },
-  not_imported: { label: "Signed not imported", cls: "bg-amber-500/10 text-amber-700 dark:text-amber-400" },
+  not_imported: { label: "Signed not in Google", cls: WARN },
+  missing: { label: "Real calls not in Google", cls: WARN },
+  taps: { label: "Bidding on taps", cls: WARN },
+  over: { label: "Counting too many", cls: WARN },
+  no_tags: { label: "Set up junk tags", cls: "bg-muted text-muted-foreground" },
   ok: { label: "In line", cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" },
   info: { label: "In line", cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" },
   no_data: { label: "No CallRail", cls: "bg-muted text-muted-foreground" },
@@ -49,16 +61,18 @@ const n1 = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(Ma
 
 function Cell({ c }: { c: Comparison | undefined }) {
   if (!c) return <td className={TD} />;
-  const tone =
-    c.status === "missing"
-      ? "font-medium text-red-700 dark:text-red-400"
-      : c.status === "over" || c.status === "not_imported"
-        ? "font-medium text-amber-700 dark:text-amber-400"
-        : c.status === "info" || c.status === "no_data"
-          ? "text-muted-foreground"
-          : "";
+  const flagged = c.status === "missing" || c.status === "over" || c.status === "not_imported";
+  const muted = c.status === "info" || c.status === "no_data" || c.status === "no_tags";
   return (
-    <td className={cn(TD, "whitespace-nowrap tabular-nums", tone)} title={c.text}>
+    <td
+      className={cn(
+        TD,
+        "whitespace-nowrap tabular-nums",
+        flagged && "font-medium text-amber-700 dark:text-amber-400",
+        muted && "text-muted-foreground",
+      )}
+      title={c.text}
+    >
       {n1(c.google)} <span className="text-muted-foreground">/</span> {c.callrail === null ? "—" : c.callrail}
     </td>
   );
@@ -95,6 +109,8 @@ export function GoogleAdsReconciliationAuto({
           const cr = callrail[acc.id];
           const rows = compareAccount(r.google, {
             calls: acc.hasCallrail ? (cr?.calls ?? 0) : null,
+            junk: acc.hasCallrail ? (cr?.junk ?? 0) : null,
+            hasJunkTags: acc.junkTags.length > 0,
             signed: acc.hasCallrail ? (cr?.signed ?? 0) : null,
             forms: acc.hasCallrail ? r.forms : null,
           });
@@ -130,7 +146,7 @@ export function GoogleAdsReconciliationAuto({
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
-        <span>Google counted / CallRail saw, {from} → {to}</span>
+        <span>Google / CallRail, {from} → {to}</span>
         {done < accounts.length ? (
           <ThinkingShimmer>{`Reading Google Ads… ${done} of ${accounts.length} accounts`}</ThinkingShimmer>
         ) : (
@@ -143,7 +159,7 @@ export function GoogleAdsReconciliationAuto({
             <tr>
               <th className={cn(TH, "pl-4")}>Account</th>
               <th className={TH}>Finding</th>
-              <th className={TH}>Calls</th>
+              <th className={TH}>Real calls</th>
               <th className={TH}>Signed</th>
               <th className={TH}>Forms*</th>
             </tr>
@@ -205,7 +221,7 @@ export function GoogleAdsReconciliationAuto({
                         <ul className="space-y-1">
                           {rows.map((r) => (
                             <li key={r.metric}>
-                              <span className="font-medium capitalize">{r.metric}:</span> {r.text}
+                              <span className="font-medium capitalize">{r.metric === "calls" ? "Real calls" : r.metric}:</span> {r.text}
                             </li>
                           ))}
                         </ul>
@@ -229,6 +245,7 @@ export function GoogleAdsReconciliationAuto({
                           CallRail side (from the PPC client setup): first-time calls on trackers named{" "}
                           {a.trackerFilters.length ? a.trackerFilters.map((f) => `“${f}”`).join(", ") : "— none set, so nothing counts"}
                           , plus GMB-tracker calls Google matched to one of this account&apos;s ads.
+                          {a.junkTags.length > 0 && <> Junk = calls tagged {a.junkTags.map((t) => `“${t}”`).join(", ")}.</>}
                         </div>
                         {a.gmbCountedAsPpc && (
                           <div className="text-amber-700 dark:text-amber-400">

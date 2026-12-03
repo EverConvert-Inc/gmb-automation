@@ -204,9 +204,12 @@ classification. A non-match falls back to tracker-name classification.
   claims; nothing is ever written to Google Ads.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
-  type/category into calls / signed / forms / taps, against CallRail first-time calls and
-  Signed calls (PPC + PMax) and company-wide forms. Taps (click-to-call, CONTACT) never
-  count as calls. Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
+  type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against
+  CallRail's *real* calls — first-time PPC + PMax calls minus the client's junk-tagged ones
+  (raw first-time calls are mostly wrong numbers and hang-ups; comparing to them read as
+  "95% missing" when nothing was wrong) — Signed calls, and company-wide forms. No junk tags
+  set up = calls aren't judged. Taps (click-to-call, CONTACT) never count as calls; many
+  counted taps is its own finding. Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
   comparisons".
 - **Assistant chat** (every `/ads/*` page, `src/app/ads/layout.tsx` →
   `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in

@@ -11,9 +11,12 @@
 // What each comparison means:
 //   - Calls: Google's call conversions (calls from ads, website calls on a
 //     Google forwarding number, calls imported e.g. from CallRail) vs
-//     CallRail's first-time calls from PPC + PMax. Google is expected to be
-//     a bit lower (it only counts calls past its length threshold); far lower
-//     means calls aren't reaching Google; higher means something double-counts.
+//     CallRail's REAL calls: first-time PPC + PMax calls minus the ones the
+//     client's tag setup marks junk (wrong number, spam, out of practice…).
+//     Google is expected to be a bit lower (it only counts calls past its
+//     length threshold); far lower means real calls aren't reaching Google;
+//     higher means something double-counts. No junk tags = can't judge.
+//   - Taps: Google counting many more phone taps than calls = bidding on taps.
 //   - Signed: Google's qualified / converted / imported leads vs CallRail's
 //     Signed-tagged calls. CallRail has signed cases and Google none = they
 //     aren't being imported, so Smart Bidding can't learn from them.
@@ -30,9 +33,11 @@ export const BUCKETS: Bucket[] = ["calls", "signed", "forms", "qualified", "taps
 
 export const RECON_RULES = {
   missingShare: 0.5, // Google calls below half of CallRail's = missing
-  missingMinCalls: 3,
+  missingMinCalls: 3, // real calls, after junk
   overShare: 1.25, // Google above CallRail by 25%+ …
   overMinGap: 3, // … and by at least this many = over-counting
+  tapsMin: 5, // counted taps worth flagging …
+  tapsOverCalls: 2, // … when over twice the counted calls
 };
 
 // Checked live against CallRail and Google Ads (Dec 2026, Weinstein / McDougall /
@@ -99,10 +104,18 @@ export function googleBuckets(actions: AuditActionInput[]): GoogleBuckets {
   return out;
 }
 
-export type CompareStatus = "ok" | "missing" | "over" | "not_imported" | "no_data" | "info";
+export type CompareStatus =
+  | "ok"
+  | "missing" // real (non-junk) calls not reaching Google
+  | "over"
+  | "not_imported"
+  | "taps" // Google counts taps on the number as conversions, more than calls
+  | "no_tags" // can't judge calls: no junk tags set up for the client
+  | "no_data"
+  | "info";
 
 export type Comparison = {
-  metric: "calls" | "signed" | "forms";
+  metric: "calls" | "signed" | "forms" | "taps";
   google: number;
   callrail: number | null; // null = no CallRail / couldn't read
   status: CompareStatus;
@@ -111,42 +124,75 @@ export type Comparison = {
 
 const n1 = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(Math.round(n)) : n.toFixed(1));
 
-export function compareAccount(
-  g: GoogleBuckets,
-  cr: { calls: number | null; signed: number | null; forms: number | null },
-): Comparison[] {
+// Checked live (Dec 2026): of McDougall's ~54 first-time PPC calls, 18 were
+// wrong numbers, 18 unanswered/no response and only ~7 real conversations —
+// while Google counted 8. Comparing Google to every first-time call reads as
+// "95% missing" when nothing is wrong, so calls are compared after the
+// client's junk-tagged calls (its CallRail tag setup) come out.
+export type CallrailCounts = {
+  calls: number | null; // first-time PPC + PMax calls
+  junk: number | null; // of those, tagged junk by the client's tag setup
+  hasJunkTags: boolean; // the client has junk tags set up at all
+  signed: number | null;
+  forms: number | null;
+};
+
+export function compareAccount(g: GoogleBuckets, cr: CallrailCounts): Comparison[] {
   const out: Comparison[] = [];
 
-  // Calls
+  // Calls — Google's call conversions vs CallRail's real (non-junk) calls.
   if (cr.calls === null) {
     out.push({ metric: "calls", google: g.calls.count, callrail: null, status: "no_data", text: "No CallRail linked." });
-  } else if (cr.calls >= RECON_RULES.missingMinCalls && g.calls.count < cr.calls * RECON_RULES.missingShare) {
-    const missing = Math.round((1 - g.calls.count / cr.calls) * 100);
-    const secondary = g.calls.recorded >= 1;
+  } else if (!cr.hasJunkTags) {
     out.push({
       metric: "calls",
       google: g.calls.count,
-      callrail: cr.calls,
-      status: "missing",
-      text: secondary
-        ? `Google counted ${n1(g.calls.count)} of ${cr.calls} calls (${missing}% missing). Another ${n1(g.calls.recorded)} reached Google on a secondary action, which bidding ignores — make it primary.`
-        : `Google counted ${n1(g.calls.count)} of ${cr.calls} calls (${missing}% missing) — calls aren't reaching Google.`,
-    });
-  } else if (g.calls.count >= cr.calls * RECON_RULES.overShare && g.calls.count - cr.calls >= RECON_RULES.overMinGap) {
-    out.push({
-      metric: "calls",
-      google: g.calls.count,
-      callrail: cr.calls,
-      status: "over",
-      text: `Google counted ${n1(g.calls.count)} calls but CallRail had ${cr.calls} — something is counted twice.`,
+      callrail: null,
+      status: "no_tags",
+      text: `Can't judge: this client has no junk tags set up, so CallRail's ${cr.calls} first-time calls include wrong numbers, spam and hang-ups. Set them up on the PPC client page.`,
     });
   } else {
+    const junk = Math.min(cr.junk ?? 0, cr.calls);
+    const real = cr.calls - junk;
+    const base = `${cr.calls} first-time calls, ${junk} tagged junk → ${real} real`;
+    if (real >= RECON_RULES.missingMinCalls && g.calls.count < real * RECON_RULES.missingShare) {
+      out.push({
+        metric: "calls",
+        google: g.calls.count,
+        callrail: real,
+        status: "missing",
+        text:
+          g.calls.recorded >= 1
+            ? `${base}; Google counts ${n1(g.calls.count)}. Another ${n1(g.calls.recorded)} reached Google on a secondary action, which bidding ignores.`
+            : `${base}; Google counts ${n1(g.calls.count)}. Real calls aren't all reaching Google, so bidding doesn't see them.`,
+      });
+    } else if (g.calls.count >= real * RECON_RULES.overShare && g.calls.count - real >= RECON_RULES.overMinGap) {
+      out.push({
+        metric: "calls",
+        google: g.calls.count,
+        callrail: real,
+        status: "over",
+        text: `${base}; Google counts ${n1(g.calls.count)} — more than CallRail's real calls, so something is counted twice or junk calls are counted.`,
+      });
+    } else {
+      out.push({
+        metric: "calls",
+        google: g.calls.count,
+        callrail: real,
+        status: "ok",
+        text: `${base}; Google counts ${n1(g.calls.count)} — in line (Google only counts calls past its minimum length, so a little lower is normal).`,
+      });
+    }
+  }
+
+  // Taps counted as conversions — bidding chases taps, not callers.
+  if (g.taps.count >= RECON_RULES.tapsMin && g.taps.count > g.calls.count * RECON_RULES.tapsOverCalls) {
     out.push({
-      metric: "calls",
-      google: g.calls.count,
-      callrail: cr.calls,
-      status: "ok",
-      text: cr.calls === 0 && g.calls.count === 0 ? "No calls on either side." : `${n1(g.calls.count)} vs ${cr.calls} — in line.`,
+      metric: "taps",
+      google: g.taps.count,
+      callrail: null,
+      status: "taps",
+      text: `Google counts ${n1(g.taps.count)} taps on the phone number as conversions, against ${n1(g.calls.count)} actual calls — bidding optimises for taps, not callers.`,
     });
   }
 
@@ -198,7 +244,17 @@ export function compareAccount(
   return out;
 }
 
-const SEVERITY: Record<CompareStatus, number> = { missing: 0, over: 1, not_imported: 2, info: 4, ok: 5, no_data: 6 };
+// Signed cases are what the firm is paid on, so they lead.
+const SEVERITY: Record<CompareStatus, number> = {
+  not_imported: 0,
+  missing: 1,
+  taps: 2,
+  over: 3,
+  no_tags: 4,
+  info: 5,
+  ok: 6,
+  no_data: 7,
+};
 
 // The account's worst finding, for sorting and the row badge.
 export function worstStatus(rows: Comparison[]): CompareStatus {

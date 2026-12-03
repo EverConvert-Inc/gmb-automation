@@ -7,7 +7,7 @@ import { GoogleAdsReconciliationTable } from "@/components/google-ads-reconcilia
 import { getCallrailByAccount } from "@/lib/queries-google-ads-reconciliation";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
 import { db } from "@/lib/db/client";
-import { ppcClients } from "@/lib/db/schema";
+import { ppcCallrailTagCategories, ppcClients } from "@/lib/db/schema";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Google Ads — Reconciliation" };
@@ -28,7 +28,7 @@ export default async function GoogleAdsReconciliationPage({
   const to = yesterdayIsoEastern();
   const from = daysAgoIsoEastern(days);
 
-  const [accounts, callrail] = await Promise.all([
+  const [accounts, callrail, junkRows] = await Promise.all([
     db
       .select({
         id: ppcClients.id,
@@ -41,13 +41,20 @@ export default async function GoogleAdsReconciliationPage({
       .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
       .orderBy(asc(ppcClients.name)),
     getCallrailByAccount(from, to),
+    db
+      .select({ clientId: ppcCallrailTagCategories.ppcClientId, tag: ppcCallrailTagCategories.callrailTagName })
+      .from(ppcCallrailTagCategories)
+      .where(eq(ppcCallrailTagCategories.rollup, "junk")),
   ]);
+  const junkTags = new Map<string, string[]>();
+  for (const t of junkRows) junkTags.set(t.clientId, [...(junkTags.get(t.clientId) ?? []), t.tag]);
   // Accounts sharing one CallRail company are told apart only by tracker
   // names — show each its filters and who it shares with.
   const autoAccounts = accounts.map((a) => ({
     id: a.id,
     name: a.name,
     hasCallrail: Boolean(a.companyId),
+    junkTags: junkTags.get(a.id) ?? [],
     trackerFilters: a.trackerFilters.filter((f) => !a.gmbFilters.some((g) => g.toLowerCase() === f.toLowerCase())),
     // GMB trackers inside the counted names with no GMB filter = organic GMB
     // calls are classified as PPC by the sync.
@@ -81,14 +88,15 @@ export default async function GoogleAdsReconciliationPage({
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>
           Calls: Google&apos;s call conversions (calls from ads, website calls, imported calls — taps on a number don&apos;t
-          count) vs CallRail first-time calls from PPC + PMax. Google is normally a little lower (it only counts calls past
-          its length setting); under half is flagged as missing, 25%+ over as double counting.
+          count) vs CallRail&apos;s real calls: first-time PPC + PMax calls minus those tagged junk in the client&apos;s
+          CallRail tag setup (wrong number, spam, outside practice area…). Google only counts calls past its minimum
+          length, so a little lower is normal; under half is flagged.
         </p>
         <p>
-          Signed: Google&apos;s qualified / converted / imported leads vs CallRail&apos;s Signed-tagged calls. *Forms:
-          CallRail counts the whole company, organic included, so only Google counting more than CallRail saw is
-          flagged. Click an account for exactly which Google actions were counted, and which reached Google on a secondary
-          action (recorded, but bidding ignores it).
+          Signed: Google&apos;s signed / converted leads vs CallRail&apos;s Signed calls. *Forms: CallRail counts the whole
+          company, organic included, so only Google counting more than CallRail saw is flagged. Click an account for exactly
+          which Google actions were counted, and which reached Google on a secondary action (recorded, but bidding ignores
+          it).
         </p>
       </div>
 

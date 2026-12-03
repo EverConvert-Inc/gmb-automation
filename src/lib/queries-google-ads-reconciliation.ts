@@ -148,18 +148,19 @@ export async function getAutoReconGoogleSide(clientId: string, from: string, to:
   return { ok: true, google: googleBuckets(audit.audit.actions), forms, formError };
 }
 
-// CallRail calls (first-time) and signed cases per account for the window,
-// PPC + PMax (GMB excluded) — one read for every account.
+// CallRail first-time calls, the junk-tagged among them, and signed cases per
+// account for the window, PPC + PMax (GMB excluded) — one read for every account.
 export async function getCallrailByAccount(
   from: string,
   to: string,
-): Promise<Record<string, { calls: number; signed: number }>> {
+): Promise<Record<string, { calls: number; junk: number; signed: number }>> {
   const report = await getCallQualityByClientReport({ from, to });
-  const out: Record<string, { calls: number; signed: number }> = {};
+  const out: Record<string, { calls: number; junk: number; signed: number }> = {};
   for (const ch of ["PPC", "PMax"] as const) {
     for (const r of report.clients[ch] ?? []) {
-      const cur = out[r.clientId] ?? { calls: 0, signed: 0 };
+      const cur = out[r.clientId] ?? { calls: 0, junk: 0, signed: 0 };
       cur.calls += r.firstTimeCalls ?? 0;
+      cur.junk += r.junk ?? 0;
       cur.signed += r.real ?? 0;
       out[r.clientId] = cur;
     }
