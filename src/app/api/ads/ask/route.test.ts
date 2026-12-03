@@ -23,7 +23,8 @@ describe("POST /api/ads/ask", () => {
 
   it("answers 'okay thanks' instantly — no data load, no model call", async () => {
     const res = await ask("okay thanks");
-    expect(await res.text()).toBe("Anytime. Ask whenever you want numbers on an account.");
+    expect(await res.text()).toBe("Anytime.");
+    expect(res.headers.get("x-ads-quick")).toBe("1");
     expect(buildAssistantContext).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
   });

@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Check, Copy, History as HistoryIcon, MessageCircle,
 import { BrandMark } from "@/components/brand-mark";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { splitStream, STREAM_ERROR_MARK } from "@/lib/ads-assistant-stream";
+import { isQuickReply } from "@/lib/ads-assistant-intent";
 import { HISTORY_KEY, normalizeMessages, parseHistory, relativeTime, type SavedMsg } from "@/lib/ads-assistant-history";
 import type { ThreadSummary } from "@/lib/queries-ads-assistant-threads";
 import { cn } from "@/lib/utils";
@@ -590,7 +591,7 @@ export function GoogleAdsAssistant() {
                     {a.status === "error" && (
                       <p className="mt-2 text-[13px] text-red-700 dark:text-red-400">{a.error}</p>
                     )}
-                    {a.status !== "streaming" && (
+                    {a.status !== "streaming" && !(a.status === "complete" && isQuickReply(a.text)) && (
                       <div className="answer-actions-in -ml-1.5 mt-2 flex items-center gap-0.5">
                         {a.status === "complete" && (
                           <ActionButton onClick={() => void copy(a.text, t.index)} label="Copy answer">

@@ -55,7 +55,10 @@ export async function POST(req: Request) {
 
   // "okay thanks", "hi": answer instantly — no data load, no model call.
   const intent = quickIntent(question);
-  if (intent) return new Response(quickReply(intent), { headers: { ...headers, "x-ads-model": "none" } });
+  if (intent) {
+    const previous = parsed.messages.filter((m) => m.role === "assistant").map((m) => m.text);
+    return new Response(quickReply(intent, previous), { headers: { ...headers, "x-ads-quick": "1" } });
+  }
 
   // Everything else streams: real status lines while the data loads and the
   // model starts, then the answer as it's written.

@@ -31,8 +31,24 @@ export function quickIntent(text: string): QuickIntent {
   return null;
 }
 
-export function quickReply(intent: Exclude<QuickIntent, null>): string {
-  return intent === "greeting"
-    ? "Hey — ask me about spend, calls, campaigns or search terms across the accounts."
-    : "Anytime. Ask whenever you want numbers on an account.";
+const ACK_REPLIES = ["Anytime.", "You got it.", "Glad that helps.", "Anytime — ask whenever you want numbers on an account."];
+const GREETING_REPLIES = [
+  "Hey — ask me about spend, calls, campaigns or search terms across the accounts.",
+  "Hi! What do you want to know about the accounts?",
+];
+const QUICK = new Set([...ACK_REPLIES, ...GREETING_REPLIES, "👍"]);
+
+// A short reply that doesn't repeat itself: if the last answer was already
+// small talk, just "👍"; otherwise the next line in the pool, never the same
+// as the previous one.
+export function quickReply(intent: Exclude<QuickIntent, null>, previousReplies: string[] = []): string {
+  const last = previousReplies[previousReplies.length - 1];
+  if (last !== undefined && QUICK.has(last)) return "👍";
+  const pool = intent === "greeting" ? GREETING_REPLIES : ACK_REPLIES;
+  const used = previousReplies.filter((r) => pool.includes(r)).length;
+  return pool[used % pool.length];
+}
+
+export function isQuickReply(text: string): boolean {
+  return QUICK.has(text);
 }
