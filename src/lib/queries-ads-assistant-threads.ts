@@ -19,6 +19,9 @@ export const ThreadMessages = z
         text: z.string().max(20000),
         status: z.enum(["streaming", "complete", "error"]),
         error: z.string().max(1000).optional(),
+        check: z
+          .object({ checked: z.number(), matched: z.number(), unmatched: z.array(z.string()).max(50) })
+          .optional(),
       }),
     ]),
   )

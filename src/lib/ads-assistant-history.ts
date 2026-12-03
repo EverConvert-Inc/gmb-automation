@@ -6,7 +6,13 @@
 // saved by the first, browser-only version into the user's account once.
 
 export type SavedQuestion = { role: "user"; text: string };
-export type SavedReply = { role: "assistant"; text: string; status: "streaming" | "complete" | "error"; error?: string };
+export type SavedReply = {
+  role: "assistant";
+  text: string;
+  status: "streaming" | "complete" | "error";
+  error?: string;
+  check?: { checked: number; matched: number; unmatched: string[] };
+};
 export type SavedMsg = SavedQuestion | SavedReply;
 
 export type Thread = {

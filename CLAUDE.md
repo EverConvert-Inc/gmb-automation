@@ -209,6 +209,12 @@ classification. A non-match falls back to tracker-name classification.
   only — never call recordings, transcripts or caller details. Read-only. Model:
   `gemini-4-hydrogen` (override `ADS_ASSISTANT_GEMINI_MODEL`), falling back to
   `gemini-3.8-flash` on any failure — check Google's model list before changing either.
+  Every answer's dollar figures are fact-checked against the data it was given
+  (`ads-assistant-factcheck.ts`, shown under the answer). Accuracy is measured by
+  `/api/cron/ads-assistant-eval` (CRON_SECRET, intentionally unscheduled, permanent — not a
+  throwaway diagnostic): questions with answers computed from the same data, graded for
+  the right accounts, order and figures. Run it after changing the prompt
+  (`ads-assistant-prompt.ts`), the model or the data snapshot.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change

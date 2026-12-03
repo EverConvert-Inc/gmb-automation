@@ -29,7 +29,23 @@ function calls(report: CallQualityByClientReport, id: string, field: "firstTimeC
   return (["PPC", "PMax"] as const).reduce((s, ch) => s + (report.clients[ch]?.find((r) => r.clientId === id)?.[field] ?? 0), 0);
 }
 
-export async function buildAssistantContext(through: string): Promise<string> {
+// One account's week, as the PORTFOLIO table states it — also what the
+// assistant evaluation grades answers against.
+export type PortfolioRow = {
+  name: string;
+  spend7: number;
+  spendP7: number;
+  calls7: number | null; // null = no CallRail
+  callsP7: number | null;
+  conv7: number;
+  convP7: number;
+  deadTermSpend7: number;
+  deadCampaignSpend7: number;
+};
+
+export type AssistantContext = { text: string; portfolio: PortfolioRow[]; through: string };
+
+export async function buildAssistantContext(through: string): Promise<AssistantContext> {
   const w0 = addDays(through, -6); // this week: w0..through
   const p0 = addDays(through, -13); // last week: p0..w0-1
   const m0 = addDays(through, -29); // 30 days
@@ -114,6 +130,7 @@ export async function buildAssistantContext(through: string): Promise<string> {
     "account | spend | calls | Google conv | cost per call | spend on search terms with 0 conv this week | spend on campaigns with 0 conv this week",
   ];
   const accountLines: string[] = [];
+  const portfolio: PortfolioRow[] = [];
   for (const c of sorted) {
     const camps = campaignsBy.get(c.id) ?? [];
     const sum = (rows: typeof camps, f: keyof (typeof camps)[number]) => rows.reduce((s, r) => s + Number(r[f] ?? 0), 0);
@@ -126,6 +143,17 @@ export async function buildAssistantContext(through: string): Promise<string> {
     const t = termsBy.get(c.id) ?? [];
     const deadTerms = d(t.filter((x) => Number(x.conv7) === 0).reduce((s, x) => s + Number(x.cost7), 0));
     const deadCamps = d(camps.filter((x) => Number(x.conv7) === 0).reduce((s, x) => s + Number(x.cost7), 0));
+    portfolio.push({
+      name: c.name,
+      spend7,
+      spendP7,
+      calls7: c7,
+      callsP7: cP7,
+      conv7,
+      convP7,
+      deadTermSpend7: deadTerms,
+      deadCampaignSpend7: deadCamps,
+    });
     out.push(
       `${c.name} | $${spend7} [$${spendP7}] | ${c7 ?? "no CallRail"}${cP7 !== null ? ` [${cP7}]` : ""} | ${conv7} [${convP7}] | ${c7 ? `$${Math.round(spend7 / c7)}` : "—"}${cP7 ? ` [$${Math.round(spendP7 / cP7)}]` : ""} | $${deadTerms} | $${deadCamps}`,
     );
@@ -170,5 +198,5 @@ export async function buildAssistantContext(through: string): Promise<string> {
     accountLines.push("");
   }
   out.push("", "ACCOUNTS:", ...accountLines);
-  return out.join("\n");
+  return { text: out.join("\n"), portfolio, through };
 }

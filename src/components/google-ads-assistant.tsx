@@ -18,6 +18,8 @@ type Reply = {
   error?: string;
   // What the server says it's doing before the first words (shown shimmering).
   activity?: string;
+  // The fact-check of the answer's dollar figures against the data.
+  check?: { checked: number; matched: number; unmatched: string[] };
 };
 type Msg = Question | Reply;
 type Phase = "closed" | "open" | "closing";
@@ -97,6 +99,25 @@ function AnswerText({ text }: { text: string }) {
         ),
       )}
     </div>
+  );
+}
+
+// Under each answer: did its dollar figures come from the data?
+function FactCheckLine({ check }: { check: NonNullable<Reply["check"]> }) {
+  if (check.checked === 0) return null;
+  if (check.unmatched.length === 0) {
+    return (
+      <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <Check aria-hidden className="h-3.5 w-3.5 text-brand" />
+        {check.checked === 1 ? "The dollar figure matches" : `All ${check.checked} dollar figures match`} the dashboard data
+      </p>
+    );
+  }
+  return (
+    <p className="mt-2 text-[11.5px] text-amber-700 dark:text-amber-400">
+      {check.unmatched.length} of {check.checked} dollar figures aren&apos;t in the data — totals it worked out itself, or
+      wrong: {check.unmatched.join(", ")}. Double-check before using them.
+    </p>
   );
 }
 
@@ -338,6 +359,7 @@ export function GoogleAdsAssistant() {
     let shown = 0;
     let streamDone = false;
     let streamError: string | null = null;
+    let check: Reply["check"] | undefined;
     let frame = 0;
     let last = performance.now();
 
@@ -358,7 +380,7 @@ export function GoogleAdsAssistant() {
           streamError
             ? { text: received, status: "error", error: streamError }
             : received.trim()
-              ? { text: received, status: "complete" }
+              ? { text: received, status: "complete", ...(check ? { check } : {}) }
               : { text: "", status: "error", error: "Empty answer — try rephrasing." },
         );
         inputRef.current?.focus();
@@ -400,6 +422,7 @@ export function GoogleAdsAssistant() {
         const cut = raw.indexOf(STREAM_ERROR_MARK);
         const parts = splitStream(cut === -1 ? raw : raw.slice(0, cut));
         received = parts.text;
+        if (parts.check) check = parts.check;
         if (parts.status && parts.status !== activity) {
           activity = parts.status;
           patchReply({ activity });
@@ -588,6 +611,7 @@ export function GoogleAdsAssistant() {
                     ) : (
                       a.text && <AnswerText text={a.text} />
                     )}
+                    {a.status === "complete" && a.check && <FactCheckLine check={a.check} />}
                     {a.status === "error" && (
                       <p className="mt-2 text-[13px] text-red-700 dark:text-red-400">{a.error}</p>
                     )}
