@@ -198,8 +198,8 @@ classification. A non-match falls back to tracker-name classification.
 - **Morning brief** (`/ads/brief`, rules in `src/lib/ads-morning-brief.ts`): per account,
   spend, results and one line each to pause / getting more expensive / scale. Thresholds
   are relative to each account's own 30-day cost per lead and judged over 7 days, never
-  "yesterday" or fixed dollars (law-firm volume is too low). Posted to Slack by cron
-  `ads-morning-brief` (13:00 UTC) via `ADS_BRIEF_SLACK_WEBHOOK_URL`. Headline suggestions
+  "yesterday" or fixed dollars (law-firm volume is too low). Posted to the ads Slack
+  channel by cron `ads-morning-brief` (13:00 UTC) via `src/lib/ads-slack.ts`. Headline suggestions
   (`src/lib/ads-headlines.ts`, Gemini) are drafts re-checked for length and bar-rule
   claims; nothing is ever written to Google Ads.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
@@ -210,7 +210,7 @@ classification. A non-match falls back to tracker-name classification.
   "95% missing" when nothing was wrong) — Signed calls, and company-wide forms. No junk tags
   set up = calls aren't judged. Taps (click-to-call, CONTACT) never count as calls; many
   counted taps is its own finding. Posted weekly to Slack (Mondays, cron `ads-tracking-check`,
-  same webhook as the brief; `?dry=1` returns the message unsent). Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
+  same channel as the brief; `?dry=1` returns the message unsent). Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
   comparisons".
 - **Assistant chat** (every `/ads/*` page, `src/app/ads/layout.tsx` →
   `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in
@@ -365,7 +365,8 @@ override) · `CALLRAIL_API_KEY` / `CALLRAIL_ACCOUNT_ID` / `CALLRAIL_API_BASE` ·
 `REDDIT_ADS_APP_ID` / `REDDIT_ADS_APP_SECRET` / `REDDIT_ADS_REDIRECT_URI` /
 `REDDIT_ADS_USER_AGENT` (required; Reddit throttles default UAs) ·
 `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD` / `DATAFORSEO_POSTBACK_URL` /
-`DATAFORSEO_POSTBACK_SECRET` · `SLACK_WEBHOOK_URL` · `ADS_BRIEF_SLACK_WEBHOOK_URL` ·
+`DATAFORSEO_POSTBACK_SECRET` · `SLACK_WEBHOOK_URL` · `SLACK_BOT_TOKEN` / `ADS_SLACK_CHANNEL_ID`
+(ads channel posts, `src/lib/ads-slack.ts`) · `ADS_BRIEF_SLACK_WEBHOOK_URL` (fallback) ·
 `GEMINI_API_KEY` · `RESEND_API_KEY` ·
 `CRON_SECRET` (also gates diagnostic routes) · `ENCRYPTION_KEY` (AES-256-GCM,
 encrypts OAuth refresh tokens at rest — see `src/lib/crypto.ts`).

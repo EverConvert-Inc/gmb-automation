@@ -3,6 +3,7 @@ import { yesterdayIsoEastern } from "@/lib/date-utils";
 import { getMorningBrief } from "@/lib/queries-ads-morning-brief";
 import { briefToSlack } from "@/lib/ads-morning-brief-slack";
 import { stringifyError } from "@/lib/leads/sync";
+import { adsSlackConfigured, postAdsSlack } from "@/lib/ads-slack";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -23,25 +24,18 @@ function checkCronAuth(req: Request): boolean {
 // change, see CLAUDE.md). It runs after every morning sync it reads (PPC
 // Google Ads, CallRail, search terms, account health; the last at 11:55 UTC).
 //
-// Goes to ADS_BRIEF_SLACK_WEBHOOK_URL — its own channel, not the review
-// alerts' SLACK_WEBHOOK_URL. Unset = nothing is sent (the page still works).
+// Goes to the ads channel as the existing Slack bot (SLACK_BOT_TOKEN, channel
+// ADS_SLACK_CHANNEL_ID or the default in ads-slack.ts), else the
+// ADS_BRIEF_SLACK_WEBHOOK_URL webhook. Neither = nothing is sent.
 export async function GET(req: Request) {
   if (!checkCronAuth(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const webhook = process.env.ADS_BRIEF_SLACK_WEBHOOK_URL;
-  if (!webhook) return NextResponse.json({ sent: false, reason: "ADS_BRIEF_SLACK_WEBHOOK_URL not set" });
+  if (!adsSlackConfigured()) return NextResponse.json({ sent: false, reason: "SLACK_BOT_TOKEN not set" });
   try {
     const brief = await getMorningBrief(yesterdayIsoEastern());
     const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || DEFAULT_APP_URL;
-    const res = await fetch(webhook, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(briefToSlack(brief, appUrl)),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      return NextResponse.json({ sent: false, error: `Slack ${res.status}: ${body.slice(0, 300)}` }, { status: 502 });
-    }
-    return NextResponse.json({ sent: true, through: brief.through, accounts: brief.accounts.length });
+    const r = await postAdsSlack(briefToSlack(brief, appUrl));
+    if (!r.sent) return NextResponse.json({ sent: false, error: r.reason }, { status: r.status });
+    return NextResponse.json({ sent: true, via: r.via, through: brief.through, accounts: brief.accounts.length });
   } catch (err) {
     return NextResponse.json({ sent: false, error: stringifyError(err) }, { status: 500 });
   }
