@@ -19,6 +19,7 @@ function checkCronAuth(req: Request): boolean {
 // the matched call itself.
 //
 // Usage: ?format=csv[&client=<name substring>]
+// Rows marked not_checked ran out of time: re-run with &client= for that firm.
 export async function GET(req: Request) {
   if (!checkCronAuth(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -26,6 +27,8 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const { rows, errors } = await auditRatedCalls({
     clientFilter: url.searchParams.get("client"),
+    // Leave room under maxDuration to build and send the response.
+    deadline: Date.now() + 240_000,
   });
 
   if (url.searchParams.get("format") === "csv") {

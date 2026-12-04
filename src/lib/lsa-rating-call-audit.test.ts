@@ -119,3 +119,21 @@ describe("toCsv", () => {
     expect(line).toContain(",false,CAL1");
   });
 });
+
+describe("mapLimit", () => {
+  it("visits every item and never exceeds the limit", async () => {
+    const { mapLimit } = await import("./lsa-rating-call-audit");
+    let inFlight = 0;
+    let peak = 0;
+    const seen: number[] = [];
+    await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      seen.push(n);
+      inFlight -= 1;
+    });
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(peak).toBeLessThanOrEqual(3);
+  });
+});
