@@ -248,7 +248,7 @@ function KpiBox({
 // Shared by ChannelKpiAndTable (LSA/GMB, PPC/PMax's own pages if ever
 // used standalone again) and PpcPmaxPage's PPC/PMax sub-sections, which
 // render only the table (no KPI strip — see PpcPmaxPage). showCost hides
-// Cost/Signed CPL/Ads CPA for GMB (organic, no ad spend) and PMax (spend
+// Cost/Signed CPL for GMB (organic, no ad spend) and PMax (spend
 // not isolated from the rest of the PPC account yet). showCallViewBreakdown
 // adds PMax's always-visible call_view reconciliation columns (react-pdf
 // has no collapsible equivalent to the web's per-client dropdown). "Total
@@ -284,7 +284,6 @@ function ClientTable({
               <>
                 <Text style={[styles.cellNum, styles.th]}>Cost</Text>
                 <Text style={[styles.cellNum, styles.th]}>Signed CPL</Text>
-                <Text style={[styles.cellNum, styles.th]}>Ads CPA</Text>
               </>
             )}
             {showCallViewBreakdown && (
@@ -314,9 +313,6 @@ function ClientTable({
                   </Text>
                   <Text style={[styles.cellNum, styles.td]}>
                     {fmtUsdOrDash(r.realCostPerRealLead)}
-                  </Text>
-                  <Text style={[styles.cellNum, styles.td]}>
-                    {fmtUsdOrDash(r.adsReportedCpa)}
                   </Text>
                 </>
               )}
@@ -368,7 +364,6 @@ function ChannelKpiStrip({
       <KpiBox
         label="Signed cost / signed lead"
         value={fmtUsdOrDash(totals.realCostPerRealLead)}
-        sublabel={`Ads-reported CPA: ${fmtUsdOrDash(totals.adsReportedCpa)}`}
       />
     </View>
   );
@@ -492,7 +487,6 @@ function PpcPmaxPage({
         <KpiBox
           label="Signed cost / signed lead"
           value={fmtUsdOrDash(combined.realCostPerRealLead)}
-          sublabel={`Ads-reported CPA: ${fmtUsdOrDash(combined.adsReportedCpa)}`}
         />
       </View>
 

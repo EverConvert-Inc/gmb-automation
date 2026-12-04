@@ -166,7 +166,6 @@ function cqClientRow(overrides: Partial<CallQualityClientRow> = {}): CallQuality
     unclassified: 1,
     costMicros: 200_000_000n,
     realCostPerRealLead: 33.3,
-    adsReportedCpa: 40,
     callViewRowsTotal: 0,
     callViewRowsMatched: 0,
     callViewRowsUnmatched: 0,
@@ -184,7 +183,6 @@ function cqTotals(overrides: Partial<CallQualityChannelTotals> = {}): CallQualit
     unclassified: 1,
     costMicros: 200_000_000n,
     realCostPerRealLead: 33.3,
-    adsReportedCpa: 40,
     callViewRowsTotal: 0,
     callViewRowsMatched: 0,
     callViewRowsUnmatched: 0,
@@ -204,8 +202,8 @@ describe("renderCallQualityReportPdf", () => {
       summary: {
         PPC: cqTotals({ channel: "PPC" }),
         LSA: cqTotals({ channel: "LSA" }),
-        GMB: cqTotals({ channel: "GMB", costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
-        PMax: cqTotals({ channel: "PMax", costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
+        GMB: cqTotals({ channel: "GMB", costMicros: 0n, realCostPerRealLead: null }),
+        PMax: cqTotals({ channel: "PMax", costMicros: 0n, realCostPerRealLead: null }),
       },
     };
     const buf = await renderCallQualityReportPdf(report, { from: "2026-09-01", to: "2026-09-16" });
@@ -216,10 +214,10 @@ describe("renderCallQualityReportPdf", () => {
     const report: CallQualityByClientReport = {
       clients: { PPC: [], LSA: [], GMB: [], PMax: [] },
       summary: {
-        PPC: cqTotals({ channel: "PPC", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
-        LSA: cqTotals({ channel: "LSA", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
-        GMB: cqTotals({ channel: "GMB", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
-        PMax: cqTotals({ channel: "PMax", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null, adsReportedCpa: null }),
+        PPC: cqTotals({ channel: "PPC", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null }),
+        LSA: cqTotals({ channel: "LSA", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null }),
+        GMB: cqTotals({ channel: "GMB", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null }),
+        PMax: cqTotals({ channel: "PMax", firstTimeCalls: 0, real: 0, junk: 0, unclassified: 0, costMicros: 0n, realCostPerRealLead: null }),
       },
     };
     const buf = await renderCallQualityReportPdf(report, { from: "2026-09-01", to: "2026-09-16" });

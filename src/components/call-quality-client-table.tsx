@@ -10,8 +10,7 @@ type SortKey =
   | "real"
   | "junk"
   | "cost"
-  | "realCpl"
-  | "adsCpa";
+  | "realCpl";
 
 type SortDir = "asc" | "desc";
 
@@ -88,7 +87,7 @@ function SortHeader({
 }
 
 // One row per client, aggregated over the selected date range. showCost
-// hides the Cost/Signed CPL/Ads CPA columns entirely for GMB (organic, no
+// hides the Cost/Signed CPL columns entirely for GMB (organic, no
 // ad spend) and PMax (spend not isolated from the rest of the PPC account
 // yet — see queries-call-quality.ts's finalize()). showCallViewBreakdown
 // (PMax only) adds a per-client expand/collapse row — same pattern as
@@ -144,8 +143,6 @@ export function CallQualityClientTable({
           return compareNumbers(Number(a.costMicros), Number(b.costMicros), sortDir);
         case "realCpl":
           return compareNullableNumbers(a.realCostPerRealLead, b.realCostPerRealLead, sortDir);
-        case "adsCpa":
-          return compareNullableNumbers(a.adsReportedCpa, b.adsReportedCpa, sortDir);
       }
     });
     return arr;
@@ -214,14 +211,6 @@ export function CallQualityClientTable({
                   sortDir={sortDir}
                   onSort={onSort}
                 />
-                <SortHeader
-                  label="Ads CPA"
-                  align="right"
-                  field="adsCpa"
-                  sortKey={sortKey}
-                  sortDir={sortDir}
-                  onSort={onSort}
-                />
               </>
             )}
           </tr>
@@ -229,7 +218,7 @@ export function CallQualityClientTable({
         <tbody>
           {sortedRows.map((r) => {
             const open = showCallViewBreakdown && expanded.has(r.clientId);
-            const columnCount = (showCallViewBreakdown ? 1 : 0) + 4 + (showCost ? 3 : 0);
+            const columnCount = (showCallViewBreakdown ? 1 : 0) + 4 + (showCost ? 2 : 0);
             return (
               <Fragment key={r.clientId}>
                 <tr
@@ -262,9 +251,6 @@ export function CallQualityClientTable({
                       </td>
                       <td className="px-3 py-2 text-right align-middle tabular-nums">
                         {fmtUsdOrDash(r.realCostPerRealLead)}
-                      </td>
-                      <td className="px-3 py-2 text-right align-middle tabular-nums">
-                        {fmtUsdOrDash(r.adsReportedCpa)}
                       </td>
                     </>
                   )}

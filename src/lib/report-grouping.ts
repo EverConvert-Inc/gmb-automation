@@ -79,11 +79,9 @@ export function groupByState<TClient extends { state: string | null }, TRollup>(
 // (ppc_callrail_daily.signed_cases) and LSA (lsa_leads_daily.signed_cases)
 // already track per client and the number this agency actually bills
 // against. Deliberately not Google Ads' own "conversions" or LSA's
-// "lead_charged" counts: this codebase's call-quality reporting already
-// treats those as a separate, noisier metric from a real signed-case count
-// (see queries-call-quality.ts's realCostPerRealLead vs its
-// Ads-reported-CPA-denominator comment). Returns null rather than
-// Infinity/NaN when there are no signed cases to divide by.
+// "lead_charged" counts, which are a noisier metric than a real
+// signed-case count. Returns null rather than Infinity/NaN when there are
+// no signed cases to divide by.
 export function costPerSignedCase(costMicros: bigint, signedCases: number): number | null {
   if (signedCases <= 0) return null;
   return Number(costMicros) / 1_000_000 / signedCases;

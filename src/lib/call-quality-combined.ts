@@ -10,11 +10,6 @@ import type { CallQualityChannelTotals } from "./queries-call-quality";
 // PMax recovers the exact true effective CPL — not an approximation,
 // since PPC's cost was already all-inclusive to begin with.
 //
-// adsReportedCpa is NOT recomputed — it's Google Ads' own
-// conversions-based metric, entirely unrelated to CallRail channel
-// classification, so PMax never had any conversions to lose. Reusing
-// PPC's own value here is exact, not approximated.
-//
 // Purely presentational — doesn't touch how real/junk/signedCases are
 // computed or stored anywhere. callViewRows* fields are PMax-specific
 // diagnostics (call_view match reconciliation) and stay exclusively on
@@ -26,7 +21,6 @@ export type CombinedPpcPmaxTotals = {
   unclassified: number;
   costMicros: bigint;
   realCostPerRealLead: number | null;
-  adsReportedCpa: number | null;
 };
 
 export function combinePpcAndPmaxTotals(
@@ -48,6 +42,5 @@ export function combinePpcAndPmaxTotals(
     unclassified,
     costMicros,
     realCostPerRealLead,
-    adsReportedCpa: ppc.adsReportedCpa,
   };
 }

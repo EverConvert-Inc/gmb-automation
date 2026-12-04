@@ -20,15 +20,6 @@ type Accumulator = {
   junk: number;
   unclassified: number;
   costMicros: bigint;
-  // Denominators for "Ads-reported CPA" — a different metric from our own
-  // tag-based "real cost per real lead". PPC uses Google Ads' own
-  // conversions; LSA uses lead_charged (the closest LSA analog to a
-  // Google-reported conversion, since local_services_lead has no
-  // `conversions` metric). Unused for GMB (no Google Ads campaign backs
-  // it) or PMax (real cost isn't attributed per-channel yet — see
-  // finalize() below).
-  conversions: number;
-  chargedCount: number;
   // PMax-only call_view reconciliation (see CallrailChannelBucket in
   // callrail.ts) — always 0 for every other channel, since only the PMax
   // entry in ppc_callrail_daily's channel-nested breakdown ever carries
@@ -46,8 +37,6 @@ function emptyAcc(): Accumulator {
     junk: 0,
     unclassified: 0,
     costMicros: 0n,
-    conversions: 0,
-    chargedCount: 0,
     callViewRowsTotal: 0,
     callViewRowsMatched: 0,
     callViewRowsUnmatched: 0,
@@ -152,11 +141,10 @@ export type CallQualityChannelTotals = {
   junk: number;
   unclassified: number;
   costMicros: bigint;
-  // Both in dollars. null when the denominator is zero, or (GMB/PMax) when
-  // the metric doesn't apply at all — GMB carries no ad spend, and PMax's
+  // Dollars. null when there are no signed calls, or (GMB/PMax) when the
+  // metric doesn't apply at all — GMB carries no ad spend, and PMax's
   // spend isn't isolated from the rest of the account yet (see finalize()).
   realCostPerRealLead: number | null;
-  adsReportedCpa: number | null;
   // PMax-only — see Accumulator above. 0 for every other channel.
   callViewRowsTotal: number;
   callViewRowsMatched: number;
@@ -194,16 +182,6 @@ function finalize(
       : acc.real > 0
         ? Number(acc.costMicros) / 1_000_000 / acc.real
         : null;
-  const adsReportedCpa =
-    hasNoAdCostData
-      ? null
-      : channel === "PPC"
-        ? acc.conversions > 0
-          ? Number(acc.costMicros) / 1_000_000 / acc.conversions
-          : null
-        : acc.chargedCount > 0
-          ? Number(acc.costMicros) / 1_000_000 / acc.chargedCount
-          : null;
   return {
     channel,
     firstTimeCalls: acc.firstTimeCalls,
@@ -213,7 +191,6 @@ function finalize(
     unclassified: acc.unclassified,
     costMicros: acc.costMicros,
     realCostPerRealLead,
-    adsReportedCpa,
     callViewRowsTotal: acc.callViewRowsTotal,
     callViewRowsMatched: acc.callViewRowsMatched,
     callViewRowsUnmatched: acc.callViewRowsUnmatched,
@@ -283,7 +260,6 @@ export async function getCallQualityReport({
           tagCategoryBreakdown: lsaLeadsDaily.tagCategoryBreakdown,
           rollupBreakdown: lsaLeadsDaily.rollupBreakdown,
           costMicros: lsaLeadsDaily.costMicros,
-          chargedCount: lsaLeadsDaily.chargedCount,
           firstTimeCalls: lsaLeadsDaily.firstTimeCalls,
         })
         .from(lsaLeadsDaily)
@@ -299,7 +275,7 @@ export async function getCallQualityReport({
           sortOrder: lsaCallrailTagCategories.sortOrder,
         })
         .from(lsaCallrailTagCategories),
-      // PPC's Google Ads cost/conversions aren't split by channel — GMB
+      // PPC's Google Ads cost isn't split by channel — GMB
       // never gets a cost figure (confirmed: organic, no ad spend), so
       // all of it belongs to the PPC channel. Summed at the DB level
       // since we don't need per-client/per-campaign detail here. Joined
@@ -312,7 +288,6 @@ export async function getCallQualityReport({
         .select({
           date: ppcAdsDaily.date,
           costMicros: sql<string>`sum(${ppcAdsDaily.costMicros})`,
-          conversions: sql<string>`sum(${ppcAdsDaily.conversions})`,
         })
         .from(ppcAdsDaily)
         .innerJoin(ppcClients, eq(ppcClients.id, ppcAdsDaily.ppcClientId))
@@ -413,20 +388,17 @@ export async function getCallQualityReport({
     }
   }
 
-  // PPC cost + Ads-reported conversions (channel PPC only).
+  // PPC cost (channel PPC only).
   for (const row of ppcAdsRows) {
     const period = periodKey(row.date, granularity);
     const periodAcc = getPeriodAcc(period, "PPC");
     const summaryAcc = summaryAccs.PPC;
     const costMicros = BigInt(row.costMicros ?? "0");
-    const conversions = Number(row.conversions ?? 0);
     periodAcc.costMicros += costMicros;
-    periodAcc.conversions += conversions;
     summaryAcc.costMicros += costMicros;
-    summaryAcc.conversions += conversions;
   }
 
-  // LSA — cost/chargedCount are blended totals (not split by channel — see
+  // LSA — cost is a blended total (not split by channel — see
   // lsa-sync.ts) and always attributed to the LSA report channel in full,
   // even for a client whose tag/rollup/firstTimeCalls breakdown below does
   // carve out a GMB share. tagCategoryBreakdown/rollupBreakdown/
@@ -440,8 +412,6 @@ export async function getCallQualityReport({
     const summaryAcc = summaryAccs.LSA;
     periodAcc.costMicros += row.costMicros;
     summaryAcc.costMicros += row.costMicros;
-    periodAcc.chargedCount += row.chargedCount;
-    summaryAcc.chargedCount += row.chargedCount;
 
     const byChannel = normalizeLsaBreakdown(
       row.tagCategoryBreakdown,
@@ -565,7 +535,6 @@ export async function getCallQualityByClientReport({
         tagCategoryBreakdown: lsaLeadsDaily.tagCategoryBreakdown,
         rollupBreakdown: lsaLeadsDaily.rollupBreakdown,
         costMicros: lsaLeadsDaily.costMicros,
-        chargedCount: lsaLeadsDaily.chargedCount,
         firstTimeCalls: lsaLeadsDaily.firstTimeCalls,
       })
       .from(lsaLeadsDaily)
@@ -581,7 +550,6 @@ export async function getCallQualityByClientReport({
       .select({
         ppcClientId: ppcAdsDaily.ppcClientId,
         costMicros: sql<string>`sum(${ppcAdsDaily.costMicros})`,
-        conversions: sql<string>`sum(${ppcAdsDaily.conversions})`,
       })
       .from(ppcAdsDaily)
       .where(
@@ -680,17 +648,14 @@ export async function getCallQualityByClientReport({
   }
 
   for (const row of ppcAdsRows) {
-    // Same exclusion as above — Google Ads cost/conversions for a client
+    // Same exclusion as above — Google Ads cost for a client
     // no longer active/linked shouldn't surface here either.
     if (!clientAccs.PPC.has(row.ppcClientId)) continue;
     const clientAcc = getClientAcc("PPC", row.ppcClientId);
     const summaryAcc = summaryAccs.PPC;
     const costMicros = BigInt(row.costMicros ?? "0");
-    const conversions = Number(row.conversions ?? 0);
     clientAcc.costMicros += costMicros;
-    clientAcc.conversions += conversions;
     summaryAcc.costMicros += costMicros;
-    summaryAcc.conversions += conversions;
   }
 
   for (const row of lsaDailyRows) {
@@ -703,8 +668,6 @@ export async function getCallQualityByClientReport({
     const summaryAcc = summaryAccs.LSA;
     clientAcc.costMicros += row.costMicros;
     summaryAcc.costMicros += row.costMicros;
-    clientAcc.chargedCount += row.chargedCount;
-    summaryAcc.chargedCount += row.chargedCount;
 
     // tagCategoryBreakdown/rollupBreakdown/firstTimeCalls are normalized
     // since they can be flat or channel-nested (see normalizeLsaBreakdown)

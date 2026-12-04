@@ -12,7 +12,6 @@ function totals(overrides: Partial<CallQualityChannelTotals>): CallQualityChanne
     unclassified: 0,
     costMicros: 0n,
     realCostPerRealLead: null,
-    adsReportedCpa: null,
     callViewRowsTotal: 0,
     callViewRowsMatched: 0,
     callViewRowsUnmatched: 0,
@@ -31,7 +30,6 @@ describe("combinePpcAndPmaxTotals", () => {
       junk: 1,
       costMicros: 1_000_000_000n, // $1,000
       realCostPerRealLead: 1000 / 6,
-      adsReportedCpa: 50,
     });
     const pmax = totals({ channel: "PMax", real: 4, junk: 0, costMicros: 0n });
 
@@ -41,15 +39,6 @@ describe("combinePpcAndPmaxTotals", () => {
     expect(combined.junk).toBe(1);
     expect(combined.costMicros).toBe(1_000_000_000n);
     expect(combined.realCostPerRealLead).toBeCloseTo(100); // the true $100 CPL, recovered exactly
-  });
-
-  it("reuses PPC's own adsReportedCpa unchanged — PMax never has its own conversions to lose", () => {
-    const ppc = totals({ real: 5, costMicros: 500_000_000n, adsReportedCpa: 42 });
-    const pmax = totals({ channel: "PMax", real: 2 });
-
-    const combined = combinePpcAndPmaxTotals(ppc, pmax);
-
-    expect(combined.adsReportedCpa).toBe(42);
   });
 
   it("returns null realCostPerRealLead when combined real is zero, same null-on-zero-denominator rule as the individual channels", () => {

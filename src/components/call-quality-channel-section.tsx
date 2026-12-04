@@ -68,7 +68,6 @@ function ChannelStatsAndTable({
         <StatTile
           label="Signed cost / signed lead"
           value={fmtUsdOrDash(totals.realCostPerRealLead)}
-          sublabel={`Ads-reported CPA: ${fmtUsdOrDash(totals.adsReportedCpa)}`}
         />
       </div>
 
@@ -151,7 +150,6 @@ export function CallQualityPpcPmaxSection({
             <StatTile
               label="Signed cost / signed lead"
               value={fmtUsdOrDash(combined.realCostPerRealLead)}
-              sublabel={`Ads-reported CPA: ${fmtUsdOrDash(combined.adsReportedCpa)}`}
             />
           </div>
         </div>
