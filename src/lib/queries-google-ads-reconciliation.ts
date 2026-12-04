@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { pullFormSubmissionCount } from "./callrail";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "./date-utils";
 import { db } from "./db/client";
-import { ppcClients } from "./db/schema";
+import { ppcCallrailTagCategories, ppcClients } from "./db/schema";
 import {
   reconcile,
   type ReconRow,
@@ -13,7 +13,7 @@ import { getConversionAudit } from "./queries-ads-dashboard";
 import { getCallQualityByClientReport } from "./queries-call-quality";
 import { getMappingsForClient } from "./queries-google-ads-reconciliation-mappings";
 import { stringifyError } from "./leads/sync";
-import { googleBuckets, type GoogleBuckets } from "./ads-reconciliation-auto";
+import { compareAccount, googleBuckets, type Comparison, type GoogleBuckets } from "./ads-reconciliation-auto";
 
 export type ReconciliationResult =
   | {
@@ -167,3 +167,85 @@ export async function getCallrailByAccount(
   }
   return out;
 }
+
+export type ReconAccount = {
+  id: string;
+  name: string;
+  hasCallrail: boolean;
+  junkTags: string[]; // CallRail tags the client's tag setup marks junk
+  trackerFilters: string[]; // tracker-name filters for its PPC calls (GMB ones removed)
+  gmbCountedAsPpc: boolean; // GMB trackers in the filters with no GMB filter
+  sharesCallrailWith: string[]; // other accounts on the same CallRail company
+};
+
+// Every active PPC account with Google Ads, with what decides its CallRail side.
+// Accounts sharing one CallRail company are told apart only by tracker names.
+export async function getReconAccounts(): Promise<ReconAccount[]> {
+  const [accounts, junkRows] = await Promise.all([
+    db
+      .select({
+        id: ppcClients.id,
+        name: ppcClients.name,
+        companyId: ppcClients.callrailCompanyId,
+        trackerFilters: ppcClients.signedCaseNameFilters,
+        gmbFilters: ppcClients.gmbCallrailNameFilters,
+      })
+      .from(ppcClients)
+      .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
+      .orderBy(asc(ppcClients.name)),
+    db
+      .select({ clientId: ppcCallrailTagCategories.ppcClientId, tag: ppcCallrailTagCategories.callrailTagName })
+      .from(ppcCallrailTagCategories)
+      .where(eq(ppcCallrailTagCategories.rollup, "junk")),
+  ]);
+  const junkTags = new Map<string, string[]>();
+  for (const t of junkRows) junkTags.set(t.clientId, [...(junkTags.get(t.clientId) ?? []), t.tag]);
+  return accounts.map((a) => ({
+    id: a.id,
+    name: a.name,
+    hasCallrail: Boolean(a.companyId),
+    junkTags: junkTags.get(a.id) ?? [],
+    trackerFilters: a.trackerFilters.filter((f) => !a.gmbFilters.some((g) => g.toLowerCase() === f.toLowerCase())),
+    gmbCountedAsPpc: a.gmbFilters.length === 0 && a.trackerFilters.some((f) => /gmb|gbp/i.test(f)),
+    sharesCallrailWith: a.companyId
+      ? accounts.filter((o) => o.id !== a.id && o.companyId === a.companyId).map((o) => o.name)
+      : [],
+  }));
+}
+
+export type ReconReportRow =
+  | { id: string; name: string; ok: true; rows: Comparison[] }
+  | { id: string; name: string; ok: false; error: string };
+
+// The whole reconciliation for [from, to], server-side (the Slack alert) —
+// the same comparison the page runs in the browser, a few accounts at a time.
+export async function getReconciliationReport(from: string, to: string, concurrency = 4): Promise<ReconReportRow[]> {
+  const [accounts, callrail] = await Promise.all([getReconAccounts(), getCallrailByAccount(from, to)]);
+  const out: ReconReportRow[] = [];
+  const queue = [...accounts];
+  const worker = async () => {
+    for (let a = queue.shift(); a; a = queue.shift()) {
+      try {
+        const side = await getAutoReconGoogleSide(a.id, from, to);
+        if (!side.ok) {
+          out.push({ id: a.id, name: a.name, ok: false, error: side.error });
+          continue;
+        }
+        const cr = callrail[a.id];
+        const rows = compareAccount(side.google, {
+          calls: a.hasCallrail ? (cr?.calls ?? 0) : null,
+          junk: a.hasCallrail ? (cr?.junk ?? 0) : null,
+          hasJunkTags: a.junkTags.length > 0,
+          signed: a.hasCallrail ? (cr?.signed ?? 0) : null,
+          forms: a.hasCallrail ? side.forms : null,
+        });
+        out.push({ id: a.id, name: a.name, ok: true, rows });
+      } catch (e) {
+        out.push({ id: a.id, name: a.name, ok: false, error: stringifyError(e) });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  return out.sort((x, y) => x.name.localeCompare(y.name));
+}
+

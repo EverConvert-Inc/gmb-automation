@@ -209,7 +209,8 @@ classification. A non-match falls back to tracker-name classification.
   (raw first-time calls are mostly wrong numbers and hang-ups; comparing to them read as
   "95% missing" when nothing was wrong) — Signed calls, and company-wide forms. No junk tags
   set up = calls aren't judged. Taps (click-to-call, CONTACT) never count as calls; many
-  counted taps is its own finding. Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
+  counted taps is its own finding. Posted weekly to Slack (Mondays, cron `ads-tracking-check`,
+  same webhook as the brief; `?dry=1` returns the message unsent). Hand-made mappings (`ppc_reconciliation_mappings`) remain as "Custom
   comparisons".
 - **Assistant chat** (every `/ads/*` page, `src/app/ads/layout.tsx` →
   `/api/ads/ask`): Gemini answers from a compact text snapshot of stored data built in

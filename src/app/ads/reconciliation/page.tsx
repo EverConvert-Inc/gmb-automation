@@ -1,13 +1,10 @@
 import type { Metadata } from "next";
-import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { Card, CardContent } from "@/components/ui/card";
 import { GoogleAdsReconciliationFilters } from "@/components/google-ads-reconciliation-filters";
 import { GoogleAdsReconciliationAuto } from "@/components/google-ads-reconciliation-auto";
 import { GoogleAdsReconciliationTable } from "@/components/google-ads-reconciliation-table";
-import { getCallrailByAccount } from "@/lib/queries-google-ads-reconciliation";
+import { getCallrailByAccount, getReconAccounts } from "@/lib/queries-google-ads-reconciliation";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
-import { db } from "@/lib/db/client";
-import { ppcCallrailTagCategories, ppcClients } from "@/lib/db/schema";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Google Ads — Reconciliation" };
@@ -28,41 +25,7 @@ export default async function GoogleAdsReconciliationPage({
   const to = yesterdayIsoEastern();
   const from = daysAgoIsoEastern(days);
 
-  const [accounts, callrail, junkRows] = await Promise.all([
-    db
-      .select({
-        id: ppcClients.id,
-        name: ppcClients.name,
-        companyId: ppcClients.callrailCompanyId,
-        trackerFilters: ppcClients.signedCaseNameFilters,
-        gmbFilters: ppcClients.gmbCallrailNameFilters,
-      })
-      .from(ppcClients)
-      .where(and(eq(ppcClients.isActive, true), isNotNull(ppcClients.googleAdsCustomerId)))
-      .orderBy(asc(ppcClients.name)),
-    getCallrailByAccount(from, to),
-    db
-      .select({ clientId: ppcCallrailTagCategories.ppcClientId, tag: ppcCallrailTagCategories.callrailTagName })
-      .from(ppcCallrailTagCategories)
-      .where(eq(ppcCallrailTagCategories.rollup, "junk")),
-  ]);
-  const junkTags = new Map<string, string[]>();
-  for (const t of junkRows) junkTags.set(t.clientId, [...(junkTags.get(t.clientId) ?? []), t.tag]);
-  // Accounts sharing one CallRail company are told apart only by tracker
-  // names — show each its filters and who it shares with.
-  const autoAccounts = accounts.map((a) => ({
-    id: a.id,
-    name: a.name,
-    hasCallrail: Boolean(a.companyId),
-    junkTags: junkTags.get(a.id) ?? [],
-    trackerFilters: a.trackerFilters.filter((f) => !a.gmbFilters.some((g) => g.toLowerCase() === f.toLowerCase())),
-    // GMB trackers inside the counted names with no GMB filter = organic GMB
-    // calls are classified as PPC by the sync.
-    gmbCountedAsPpc: a.gmbFilters.length === 0 && a.trackerFilters.some((f) => /gmb|gbp/i.test(f)),
-    sharesCallrailWith: a.companyId
-      ? accounts.filter((o) => o.id !== a.id && o.companyId === a.companyId).map((o) => o.name)
-      : [],
-  }));
+  const [autoAccounts, callrail] = await Promise.all([getReconAccounts(), getCallrailByAccount(from, to)]);
 
   return (
     <div className="space-y-6">
@@ -108,7 +71,7 @@ export default async function GoogleAdsReconciliationPage({
           </span>
         </summary>
         <div className="border-t">
-          <GoogleAdsReconciliationTable key={`${from}|${to}`} accounts={accounts.map((a) => ({ id: a.id, name: a.name }))} from={from} to={to} />
+          <GoogleAdsReconciliationTable key={`${from}|${to}`} accounts={autoAccounts.map((a) => ({ id: a.id, name: a.name }))} from={from} to={to} />
         </div>
       </details>
     </div>
