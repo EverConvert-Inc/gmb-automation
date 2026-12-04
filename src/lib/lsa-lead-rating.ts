@@ -636,7 +636,9 @@ function buildPrompt(l: Record<string, unknown>, ev: LeadEvidence): string {
 
 const CALLRAIL_BASE = process.env.CALLRAIL_API_BASE ?? "https://api.callrail.com";
 
-async function fetchCallrailCalls(
+// Exported for the read-only call audit, which must read calls exactly as
+// the rater did so a stored transcript excerpt can be traced to its call.
+export async function fetchCallrailCalls(
   companyId: string,
   fromDate: string,
   toDate: string,
