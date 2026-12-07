@@ -972,6 +972,7 @@ export async function pullFormSubmissionCount(
 }
 
 export type CampaignCall = {
+  id: string; // CallRail call / form submission id
   campaign: string | null; // the Google Ads campaign CallRail credited the call to
   source: string; // tracking source name ("PPC - Landing Page", "GMB - Atlanta", "LSA …")
   firstCall: boolean;
@@ -1007,6 +1008,7 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
     if (!res.ok) throw new Error(`CallRail calls fetch failed: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as {
       calls?: Array<{
+        id?: string;
         tags?: CallRailCall["tags"];
         first_call?: boolean | null;
         campaign?: string | null;
@@ -1022,6 +1024,7 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
     };
     for (const c of body.calls ?? []) {
       out.push({
+        id: c.id ?? "",
         campaign: c.campaign?.trim() || null,
         source: (c.source_name ?? c.formatted_tracking_source ?? "").trim(),
         startTime: c.start_time ?? "",
@@ -1057,6 +1060,7 @@ export async function pullFormCampaigns(companyId: string, fromDate: string, toD
     if (!res.ok) throw new Error(`CallRail form_submissions fetch failed: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as {
       form_submissions?: Array<{
+        id?: string;
         tags?: CallRailCall["tags"];
         first_form?: boolean | null;
         campaign?: string | null;
@@ -1068,6 +1072,7 @@ export async function pullFormCampaigns(companyId: string, fromDate: string, toD
     };
     for (const f of body.form_submissions ?? []) {
       out.push({
+        id: f.id ?? "",
         campaign: f.campaign?.trim() || null,
         source: (f.source ?? "").trim(),
         firstCall: f.first_form === true,

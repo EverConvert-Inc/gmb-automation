@@ -38,6 +38,7 @@ export const CPC_RULES = {
 
 export type CampaignSpend = { id?: string; name: string; type: string | null; cost: number }; // id = Google Ads campaign id
 export type CallForCase = {
+  id?: string; // CallRail call / form id
   campaign: string | null;
   source: string; // a call's tracker name; a form's traffic source ("Google Ads")
   firstCall: boolean; // first call / first form from this person
@@ -104,6 +105,28 @@ export type CaseFinding = {
   text: string; // one line, no account name
 };
 
+// One signed person in the window and where they first came from.
+export type SignedCase = {
+  key: string; // the person: phone, or the signed call's id when there's no number
+  signedAt: string; // the signed call's time
+  fromAds: boolean;
+  campaign: { ids: string[]; name: string } | null; // null = unplaced, or not ads
+  firstTouch: { at: string; source: string; form: boolean };
+};
+
+const normTag = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+
+// The person a call belongs to — the same key costPerCase counts a signed
+// case once by.
+export function personKey(call: Pick<CallForCase, "phone" | "id">): string {
+  return call.phone ?? `call:${call.id ?? ""}`;
+}
+
+export function isSignedCall(call: Pick<CallForCase, "tags">, signedTags: string[]): boolean {
+  const want = signedTags.map(normTag);
+  return call.tags.some((t) => want.includes(normTag(t)));
+}
+
 export type AccountCases = {
   cost: number;
   signed: number; // signed callers whose first call came from this account's ads
@@ -112,6 +135,7 @@ export type AccountCases = {
   costPerCase: number | null;
   campaigns: CampaignCases[];
   findings: CaseFinding[];
+  cases: SignedCase[]; // every signed person in the window, ads or not
 };
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
@@ -184,6 +208,7 @@ export function costPerCase(
   let signedUnplaced = 0;
   let opportunities = 0;
   const signedPhones = new Set<string>();
+  const cases: SignedCase[] = [];
   for (const call of calls) {
     if (!inWindow(call)) continue;
     const tags = call.tags.map(norm);
@@ -202,9 +227,17 @@ export function costPerCase(
       if (signedPhones.has(call.phone)) continue;
       signedPhones.add(call.phone);
     }
-    const origin = originOf((call.phone && firstTouch.get(call.phone)) || call);
+    const first = (call.phone && firstTouch.get(call.phone)) || call;
+    const origin = originOf(first);
     if (origin.kind === "campaign") origin.camp.signed += 1;
     else if (origin.kind === "unplaced") signedUnplaced += 1;
+    cases.push({
+      key: personKey(call),
+      signedAt: call.startTime,
+      fromAds: origin.kind !== "none",
+      campaign: origin.kind === "campaign" ? { ids: origin.camp.ids, name: origin.camp.name } : null,
+      firstTouch: { at: first.startTime, source: first.source, form: !!first.form },
+    });
   }
 
   const list = [...byName.values()].filter((c) => c.cost > 0 || c.signed > 0);
@@ -253,5 +286,5 @@ export function costPerCase(
   }
   findings.sort((a, b) => b.cost - a.cost);
 
-  return { cost, signed, signedUnplaced, opportunities, costPerCase: accountCpc, campaigns: list, findings };
+  return { cost, signed, signedUnplaced, opportunities, costPerCase: accountCpc, campaigns: list, findings, cases };
 }

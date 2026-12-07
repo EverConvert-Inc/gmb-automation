@@ -16,7 +16,7 @@ export type CostPerCaseRow =
   | { id: string; name: string; ok: true; result: AccountCases }
   | { id: string; name: string; ok: false; error: string };
 
-type Client = {
+export type Client = {
   id: string;
   name: string;
   companyId: string | null;
@@ -40,7 +40,7 @@ async function callViewFor(c: Client): Promise<CallViewRow[]> {
   }
 }
 
-async function forClient(c: Client, from: string, to: string): Promise<CostPerCaseRow> {
+export async function forClient(c: Client, from: string, to: string): Promise<CostPerCaseRow> {
   if (!c.companyId) return { id: c.id, name: c.name, ok: false, error: "No CallRail linked." };
   try {
     const lookbackFrom = addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS);
@@ -89,7 +89,7 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
   }
 }
 
-async function clients(id?: string): Promise<Client[]> {
+export async function clients(id?: string): Promise<Client[]> {
   return db
     .select({
       id: ppcClients.id,

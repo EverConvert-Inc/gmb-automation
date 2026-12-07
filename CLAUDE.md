@@ -210,7 +210,7 @@ classification. A non-match falls back to tracker-name classification.
   Rows synced before the count existed lack the key and read as "not counted", never 0.
   Label raw counts "first-time calls"; cost judgments use opportunities (and signed).
 - **Cost per case by campaign** (rules `src/lib/ads-cost-per-case.ts`, shown under each
-  campaign on Overview when one account is selected, weekly Slack cron `ads-cost-per-case`):
+  campaign on Overview when one account is selected):
   read live from CallRail, whose `campaign` field holds the Google Ads campaign **name on some
   accounts and its id on others** — match both. A signed case is credited to the caller's
   *first* call (by phone; Signed usually lands on a later callback). Only calls on one of the
@@ -219,6 +219,12 @@ classification. A non-match falls back to tracker-name classification.
   `call_view` with the sync's own matcher (`matchAdCalls`), so an ad call on a Business
   Profile number counts for its campaign; outbound calls are never a first touch and
   Facebook/Yelp numbers never count, as in the sync.
+- **Signed-case alert** (`src/lib/ads-signed-alerts.ts`, job `ads-signed-alerts-job.ts`, hourly cron
+  `ads-signed-alerts`): one Slack message per new signed case from ads — account, the campaign the
+  person first came from, and its cost (that campaign's spend since its previous signed case, or since
+  tracking started). It reports; it never judges. `ads_signed_cases` holds each person once per account.
+  **Forward only**: an account's first run stores what was already signed as `seed` and announces
+  nothing. Only calls/forms from the last 30 days are checked for new Signed tags.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
   type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against

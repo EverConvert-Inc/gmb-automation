@@ -2363,3 +2363,39 @@ export const whatsappMessages = pgTable(
 export type WhatsappNumber = typeof whatsappNumbers.$inferSelect;
 export type WhatsappConversation = typeof whatsappConversations.$inferSelect;
 export type WhatsappMessage = typeof whatsappMessages.$inferSelect;
+
+// Signed cases already seen by the signed-case Slack alert
+// (ads-signed-alerts-job.ts), one row per person per account, so a case is
+// announced once. Tracking starts from each account's first run: what was
+// already signed then is stored as "seed" and never announced (no
+// backfill); the "__seeded__" row marks that the first run happened.
+// kind: seed | ads (announced) | not_ads (LSA, GMB, organic — never announced).
+export const adsSignedCases = pgTable(
+  "ads_signed_cases",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    personKey: text("person_key").notNull(), // phone (last 10 digits), or call:<CallRail id>
+    kind: text("kind").notNull(),
+    // Where the person first came from (ads cases): Google Ads campaign ids
+    // + name, null when the call carried no campaign.
+    campaignIds: text("campaign_ids").array(),
+    campaignName: text("campaign_name"),
+    firstTouchSource: text("first_touch_source"),
+    firstTouchForm: boolean("first_touch_form"),
+    firstTouchAt: timestamp("first_touch_at", { withTimezone: true }),
+    signedCallAt: timestamp("signed_call_at", { withTimezone: true }),
+    // What this case cost: the campaign's (or, with no campaign, the
+    // account's) spend since its previous announced case / since tracking
+    // started; costFrom is the first day counted.
+    cost: numeric("cost", { precision: 14, scale: 2 }),
+    costFrom: date("cost_from"),
+    slackSentAt: timestamp("slack_sent_at", { withTimezone: true }),
+    detectedAt: timestamp("detected_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniq: unique("ads_signed_cases_unique").on(t.ppcClientId, t.personKey),
+  }),
+).enableRLS();

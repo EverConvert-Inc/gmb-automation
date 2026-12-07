@@ -65,8 +65,8 @@
       "schedule": "5 13 * * 1"
     },
     {
-      "path": "/api/cron/ads-cost-per-case",
-      "schedule": "10 13 * * 1"
+      "path": "/api/cron/ads-signed-alerts",
+      "schedule": "7 * * * *"
     },
     {
       "path": "/api/cron/dataforseo-spend-snapshot",
