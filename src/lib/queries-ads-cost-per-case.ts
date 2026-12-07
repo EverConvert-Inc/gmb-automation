@@ -1,14 +1,14 @@
 import { and, asc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import { ppcAdsDaily, ppcCallrailTagCategories, ppcCampaigns, ppcClients } from "./db/schema";
-import { OPPORTUNITY_TAG, pullCallCampaigns } from "./callrail";
+import { OPPORTUNITY_TAG, pullCallCampaigns, pullFormCampaigns } from "./callrail";
 import { FIRST_TOUCH_LOOKBACK_DAYS, costPerCase, type AccountCases } from "./ads-cost-per-case";
 import { addDays } from "./ads-account-health";
 import { stringifyError } from "./leads/sync";
 
 // Cost per case by campaign for one account or all of them. Spend comes from
-// stored ppc_ads_daily; the calls (with the campaign CallRail credited each
-// to) are read live from CallRail — never stored per campaign.
+// stored ppc_ads_daily; the calls and form fills (with the campaign CallRail
+// credited each to) are read live from CallRail — never stored per campaign.
 
 export type CostPerCaseRow =
   | { id: string; name: string; ok: true; result: AccountCases }
@@ -44,12 +44,17 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
         .select({ tag: ppcCallrailTagCategories.callrailTagName })
         .from(ppcCallrailTagCategories)
         .where(and(eq(ppcCallrailTagCategories.ppcClientId, c.id), eq(ppcCallrailTagCategories.rollup, "real"))),
-      // Read further back than the window to find signed callers' first calls.
-      pullCallCampaigns(c.companyId, addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS), to),
+      // Calls and form fills, read further back than the window to find
+      // signed people's first touch.
+      Promise.all([
+        pullCallCampaigns(c.companyId, addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS), to),
+        pullFormCampaigns(c.companyId, addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS), to),
+      ]),
     ]);
+    const [callList, formList] = calls;
     const result = costPerCase(
       spend.map((s) => ({ id: s.googleId, name: s.name, type: s.type, cost: Number(s.cost ?? 0) / 1_000_000 })),
-      calls,
+      [...callList, ...formList.map((f) => ({ ...f, form: true }))],
       {
         signedTags: tags.length ? tags.map((t) => t.tag) : ["Signed"],
         opportunityTag: OPPORTUNITY_TAG,

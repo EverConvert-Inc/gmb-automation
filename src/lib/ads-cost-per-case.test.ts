@@ -94,6 +94,23 @@ describe("costPerCase", () => {
     expect(x.signed).toBe(1);
   });
 
+  it("a form fill is a first touch too: form from an ad, intake calls back and signs", () => {
+    const x = costPerCase(
+      [{ id: "111", name: "Atlanta Map", type: "SEARCH", cost: 3000 }],
+      [
+        { ...call("111", ["Opportunity"], true, "Google Ads", { phone: "4045550123", startTime: "2026-11-01T09:00:00-05:00" }), form: true },
+        call(null, ["Signed"], false, "OUTBOUND - Firm", { phone: "4045550123", startTime: "2026-11-02T09:00:00-05:00" }),
+        // A paid-Google form with no campaign counts for the account; an organic one doesn't.
+        { ...call(null, ["Signed"], true, "Google Ads", { phone: "4045550124" }), form: true },
+        { ...call(null, ["Signed"], true, "Google Organic", { phone: "4045550125" }), form: true },
+      ],
+      opts,
+    );
+    expect(x.campaigns[0]).toMatchObject({ signed: 1, opportunities: 1 });
+    expect(x.signed).toBe(2);
+    expect(x.signedUnplaced).toBe(1);
+  });
+
   it("finds a first call from before the window, but only counts cases signed inside it", () => {
     const x = costPerCase(
       [{ name: "A", type: null, cost: 1000 }],

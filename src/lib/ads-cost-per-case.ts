@@ -29,12 +29,16 @@ export const CPC_RULES = {
 export type CampaignSpend = { id?: string; name: string; type: string | null; cost: number }; // id = Google Ads campaign id
 export type CallForCase = {
   campaign: string | null;
-  source: string;
-  firstCall: boolean;
+  source: string; // a call's tracker name; a form's traffic source ("Google Ads")
+  firstCall: boolean; // first call / first form from this person
   tags: string[];
   startTime: string; // ISO
   phone: string | null; // last 10 digits
+  form?: boolean; // a form fill rather than a call
 };
+
+// A form with no campaign on it is an ads form when its traffic source is paid Google.
+const PAID_FORM_SOURCE = /\b(google ads|adwords|google paid|paid search|ppc|cpc)\b/;
 
 // Calls before the window are read only to find a signed caller's first call.
 export const FIRST_TOUCH_LOOKBACK_DAYS = 90;
@@ -112,7 +116,8 @@ export function costPerCase(
     if (camp) return { kind: "campaign", camp };
     // Credited to another account's campaign (shared CallRail company): not ours.
     if (call.campaign) return { kind: "none" };
-    return onPpcTracker(call.source) ? { kind: "unplaced" } : { kind: "none" }; // LSA, GMB, organic: not ads
+    const fromAds = call.form ? PAID_FORM_SOURCE.test(norm(call.source)) : onPpcTracker(call.source);
+    return fromAds ? { kind: "unplaced" } : { kind: "none" }; // LSA, GMB, organic: not ads
   };
 
   // First touch: the Signed tag usually lands on a later call (an outbound

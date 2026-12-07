@@ -1026,6 +1026,49 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
   return out;
 }
 
+// Every form submission in a company for [fromDate, toDate], shaped like a
+// call for cost per case: a form fill is a first touch too (someone fills a
+// form from an ad, intake calls back and signs them). `source` is the form's
+// traffic source ("Google Ads", "Google Organic") — there's no tracker.
+export async function pullFormCampaigns(companyId: string, fromDate: string, toDate: string): Promise<CampaignCall[]> {
+  const accountId = await resolveAccountId();
+  const out: CampaignCall[] = [];
+  for (let page = 1; ; page += 1) {
+    const url = new URL(`${BASE_URL}/v3/a/${accountId}/form_submissions.json`);
+    url.searchParams.set("company_id", companyId);
+    url.searchParams.set("page", String(page));
+    url.searchParams.set("per_page", "250");
+    url.searchParams.set("start_date", fromDate);
+    url.searchParams.set("end_date", toDate);
+    url.searchParams.set("fields", "tags,first_form,campaign,source,customer_phone_number,submitted_at");
+    const res = await fetch(url.toString(), { headers: authHeaders() });
+    if (!res.ok) throw new Error(`CallRail form_submissions fetch failed: ${res.status} ${await res.text()}`);
+    const body = (await res.json()) as {
+      form_submissions?: Array<{
+        tags?: CallRailCall["tags"];
+        first_form?: boolean | null;
+        campaign?: string | null;
+        source?: string | null;
+        customer_phone_number?: string | null;
+        submitted_at?: string | null;
+      }>;
+      total_pages?: number;
+    };
+    for (const f of body.form_submissions ?? []) {
+      out.push({
+        campaign: f.campaign?.trim() || null,
+        source: (f.source ?? "").trim(),
+        firstCall: f.first_form === true,
+        tags: (f.tags ?? []).map((t) => (typeof t === "string" ? t : t.name)),
+        startTime: f.submitted_at ?? "",
+        phone: f.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
+      });
+    }
+    if (!body.total_pages || page >= body.total_pages) break;
+  }
+  return out;
+}
+
 type CallRailSmsThread = {
   tags?: Array<{ id: number; name: string } | string> | null;
 };
