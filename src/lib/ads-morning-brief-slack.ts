@@ -58,8 +58,12 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
           type: "mrkdwn",
           text:
             b.totals.opps7 === null
-              ? `*Opportunities · signed*\ncounted from ${OPPORTUNITIES_COUNTED_FROM} · ${b.totals.signed7} signed`
-              : `*Opportunities · signed*\n${b.totals.opps7} · ${b.totals.signed7}${b.totals.opps7 ? ` (${usd(b.totals.spend7 / b.totals.opps7)} per opportunity)` : ""}`,
+              ? `*Opportunities*\ncounting from ${OPPORTUNITIES_COUNTED_FROM}`
+              : `*Opportunities*\n${b.totals.opps7}${b.totals.opps7 ? ` · ${usd(b.totals.spend7 / b.totals.opps7)} each` : ""}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*Signed*\n${b.totals.signed7}${b.totals.signed7 ? ` · ${usd(b.totals.spend7 / b.totals.signed7)} each` : ""}`,
         },
       ],
     },

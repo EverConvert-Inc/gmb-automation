@@ -2,7 +2,8 @@ import { and, asc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import { ppcAdsDaily, ppcCallrailTagCategories, ppcCampaigns, ppcClients } from "./db/schema";
 import { OPPORTUNITY_TAG, pullCallCampaigns } from "./callrail";
-import { costPerCase, type AccountCases } from "./ads-cost-per-case";
+import { FIRST_TOUCH_LOOKBACK_DAYS, costPerCase, type AccountCases } from "./ads-cost-per-case";
+import { addDays } from "./ads-account-health";
 import { stringifyError } from "./leads/sync";
 
 // Cost per case by campaign for one account or all of them. Spend comes from
@@ -33,7 +34,8 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
         .select({ tag: ppcCallrailTagCategories.callrailTagName })
         .from(ppcCallrailTagCategories)
         .where(and(eq(ppcCallrailTagCategories.ppcClientId, c.id), eq(ppcCallrailTagCategories.rollup, "real"))),
-      pullCallCampaigns(c.companyId, from, to),
+      // Read further back than the window to find signed callers' first calls.
+      pullCallCampaigns(c.companyId, addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS), to),
     ]);
     const result = costPerCase(
       spend.map((s) => ({ name: s.name, type: s.type, cost: Number(s.cost ?? 0) / 1_000_000 })),
@@ -44,6 +46,7 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
         // The same tracker filters the CallRail sync scopes this client's PPC calls by.
         ppcTrackers: c.trackerFilters,
         gmbTrackers: c.gmbFilters,
+        windowFrom: from,
       },
     );
     return { id: c.id, name: c.name, ok: true, result };

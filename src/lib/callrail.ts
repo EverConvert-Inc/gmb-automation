@@ -976,6 +976,8 @@ export type CampaignCall = {
   source: string; // tracking source name ("PPC - Landing Page", "GMB - Atlanta", "LSA …")
   firstCall: boolean;
   tags: string[];
+  startTime: string; // ISO timestamp
+  phone: string | null; // the caller's number (the callee's, for outbound)
 };
 
 // Every call in a company for [fromDate, toDate] with the campaign CallRail
@@ -994,7 +996,7 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
     url.searchParams.set("per_page", "250");
     url.searchParams.set("start_date", fromDate);
     url.searchParams.set("end_date", toDate);
-    url.searchParams.set("fields", "tags,first_call,campaign,source_name,formatted_tracking_source");
+    url.searchParams.set("fields", "tags,first_call,campaign,source_name,formatted_tracking_source,customer_phone_number");
     const res = await fetch(url.toString(), { headers: authHeaders() });
     if (!res.ok) throw new Error(`CallRail calls fetch failed: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as {
@@ -1004,6 +1006,8 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
         campaign?: string | null;
         source_name?: string | null;
         formatted_tracking_source?: string | null;
+        start_time?: string | null;
+        customer_phone_number?: string | null;
       }>;
       total_pages?: number;
     };
@@ -1011,6 +1015,8 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
       out.push({
         campaign: c.campaign?.trim() || null,
         source: (c.source_name ?? c.formatted_tracking_source ?? "").trim(),
+        startTime: c.start_time ?? "",
+        phone: c.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
         firstCall: c.first_call === true,
         tags: (c.tags ?? []).map((t) => (typeof t === "string" ? t : t.name)),
       });

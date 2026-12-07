@@ -10,7 +10,8 @@
 // came in on one of its PPC trackers (the client's tracker filters, GMB / LSA
 // trackers excluded) — the company's LSA, GMB and organic calls are never
 // ads cases (the first dry run counted them: Weinstein showed 57 signed when
-// 2 came through campaigns).
+// 2 came through campaigns). A signed case is credited by the caller's FIRST
+// call (see costPerCase).
 //
 // Judged over 90 days (a campaign signs a case a month at best) and relative
 // to the account's own cost per case — never a fixed dollar target:
@@ -26,7 +27,17 @@ export const CPC_RULES = {
 };
 
 export type CampaignSpend = { name: string; type: string | null; cost: number };
-export type CallForCase = { campaign: string | null; source: string; firstCall: boolean; tags: string[] };
+export type CallForCase = {
+  campaign: string | null;
+  source: string;
+  firstCall: boolean;
+  tags: string[];
+  startTime: string; // ISO
+  phone: string | null; // last 10 digits
+};
+
+// Calls before the window are read only to find a signed caller's first call.
+export const FIRST_TOUCH_LOOKBACK_DAYS = 90;
 
 export type CampaignCases = {
   name: string;
@@ -49,8 +60,8 @@ export type CaseFinding = {
 
 export type AccountCases = {
   cost: number;
-  signed: number; // every signed call in the company that was credited to this account or to nothing
-  signedUnplaced: number; // signed calls not tied to one of its campaigns
+  signed: number; // signed callers whose first call came from this account's ads
+  signedUnplaced: number; // of those, first called a PPC tracker with no campaign on the call
   opportunities: number;
   costPerCase: number | null;
   campaigns: CampaignCases[];
@@ -63,7 +74,7 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 export function costPerCase(
   campaigns: CampaignSpend[],
   calls: CallForCase[],
-  opts: { signedTags: string[]; opportunityTag: string; ppcTrackers: string[]; gmbTrackers: string[] },
+  opts: { signedTags: string[]; opportunityTag: string; ppcTrackers: string[]; gmbTrackers: string[]; windowFrom: string },
 ): AccountCases {
   const signedTags = opts.signedTags.map(norm);
   const oppTag = norm(opts.opportunityTag);
@@ -81,27 +92,51 @@ export function costPerCase(
     else byName.set(key, { name: c.name, type: c.type, cost: c.cost, firstTimeCalls: 0, opportunities: 0, signed: 0, costPerOpportunity: null, costPerCase: null });
   }
 
+  // Where a call came from: one of this account's campaigns, its PPC trackers
+  // with no campaign on the call ("unplaced"), or not an ads call at all.
+  type Origin = { kind: "campaign"; camp: CampaignCases } | { kind: "unplaced" } | { kind: "none" };
+  const originOf = (call: CallForCase): Origin => {
+    const camp = call.campaign ? byName.get(norm(call.campaign)) : undefined;
+    if (camp) return { kind: "campaign", camp };
+    // Credited to another account's campaign (shared CallRail company): not ours.
+    if (call.campaign) return { kind: "none" };
+    return onPpcTracker(call.source) ? { kind: "unplaced" } : { kind: "none" }; // LSA, GMB, organic: not ads
+  };
+
+  // First touch: the Signed tag usually lands on a later call (an outbound
+  // callback, the main line), not the ad call the person first made — checked
+  // live, Dec 2026. A signed case belongs to wherever that caller FIRST called
+  // from, matched by phone number (calls before the window are read for this).
+  const firstTouch = new Map<string, CallForCase>();
+  for (const call of [...calls].sort((a, b) => a.startTime.localeCompare(b.startTime))) {
+    if (call.phone && !firstTouch.has(call.phone)) firstTouch.set(call.phone, call);
+  }
+  const inWindow = (call: CallForCase) => call.startTime.slice(0, 10) >= opts.windowFrom;
+
   let signedUnplaced = 0;
   let opportunities = 0;
+  const signedPhones = new Set<string>();
   for (const call of calls) {
+    if (!inWindow(call)) continue;
     const tags = call.tags.map(norm);
-    const signed = tags.some((t) => signedTags.includes(t));
-    const opp = call.firstCall && tags.includes(oppTag);
-    const camp = call.campaign ? byName.get(norm(call.campaign)) : undefined;
-    if (call.campaign && !camp) {
-      // Credited to a campaign that isn't this account's — another account on
-      // the same CallRail company. Not ours; leave it out entirely.
-      continue;
+
+    // First-time calls and opportunities: the call's own origin.
+    const own = originOf(call);
+    if (own.kind !== "none" && call.firstCall && tags.includes(oppTag)) {
+      opportunities += 1;
+      if (own.kind === "campaign") own.camp.opportunities += 1;
     }
-    if (!camp && !onPpcTracker(call.source)) continue; // LSA, GMB, organic: not an ads call
-    if (opp) opportunities += 1;
-    if (!camp) {
-      if (signed) signedUnplaced += 1;
-      continue;
+    if (own.kind === "campaign" && call.firstCall) own.camp.firstTimeCalls += 1;
+
+    // Signed cases: the caller's first touch, once per caller.
+    if (!tags.some((t) => signedTags.includes(t))) continue;
+    if (call.phone) {
+      if (signedPhones.has(call.phone)) continue;
+      signedPhones.add(call.phone);
     }
-    if (call.firstCall) camp.firstTimeCalls += 1;
-    if (opp) camp.opportunities += 1;
-    if (signed) camp.signed += 1;
+    const origin = originOf((call.phone && firstTouch.get(call.phone)) || call);
+    if (origin.kind === "campaign") origin.camp.signed += 1;
+    else if (origin.kind === "unplaced") signedUnplaced += 1;
   }
 
   const list = [...byName.values()].filter((c) => c.cost > 0 || c.signed > 0);

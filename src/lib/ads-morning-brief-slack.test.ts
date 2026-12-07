@@ -41,7 +41,8 @@ describe("briefToSlack", () => {
     expect(json).toContain("*Spent Wed, Dec 2*\\n$580");
     expect(json).toContain("*Last 7 days (Nov 26 – Dec 2)*\\n$4,000");
     expect(json).toContain("*First-time calls*\\n18");
-    expect(json).toContain("*Opportunities · signed*\\n4 · 2 ($1,000 per opportunity)");
+    expect(json).toContain("*Opportunities*\\n4 · $1,000 each");
+    expect(json).toContain("*Signed*\\n2 · $2,000 each");
     expect(json).toContain("*Add as negatives*");
     expect(json).toContain("<https://gmb-automation.vercel.app/ads/overview?account=Atlanta|Atlanta>  “free lawyer” — $500");
     expect(json).not.toContain("Quiet Co");

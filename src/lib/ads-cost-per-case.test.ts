@@ -1,12 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { costPerCase } from "./ads-cost-per-case";
 
-const opts = { signedTags: ["Signed"], opportunityTag: "Opportunity", ppcTrackers: ["PPC", "Ads", "GMB"], gmbTrackers: ["GMB"] };
-const call = (campaign: string | null, tags: string[], firstCall = true, source = "PPC - Landing Page") => ({
+const opts = {
+  signedTags: ["Signed"],
+  opportunityTag: "Opportunity",
+  ppcTrackers: ["PPC", "Ads", "GMB"],
+  gmbTrackers: ["GMB"],
+  windowFrom: "2026-09-08",
+};
+let seq = 0;
+const call = (
+  campaign: string | null,
+  tags: string[],
+  firstCall = true,
+  source = "PPC - Landing Page",
+  extra: { phone?: string | null; startTime?: string } = {},
+) => ({
   campaign,
   source,
   firstCall,
   tags,
+  startTime: extra.startTime ?? `2026-11-${String(10 + (seq % 15)).padStart(2, "0")}T10:00:0${seq++ % 10}-05:00`,
+  phone: extra.phone ?? null,
 });
 
 describe("costPerCase", () => {
@@ -51,6 +66,36 @@ describe("costPerCase", () => {
     expect(r.findings).toHaveLength(1);
     expect(r.findings[0]).toMatchObject({ kind: "no_case", campaign: "PM GA Zip Map 11.23" });
     expect(r.findings[0].text).toBe("$4,200 in 90 days, no signed case (1 opportunity) — the account's cost per case is $2,280.");
+  });
+
+  it("credits a signed case to the caller's first call — the Signed tag lands on a later callback", () => {
+    const x = costPerCase(
+      [{ name: "Watkinsville Map 11.23", type: "SEARCH", cost: 1800 }],
+      [
+        call("Watkinsville Map 11.23", ["Opportunity", "MVA"], true, "PPC - Watkinsville Extension", { phone: "4045550101", startTime: "2026-11-02T10:00:00-05:00" }),
+        call(null, ["Signed", "Opportunity"], false, "OUTBOUND - Weinstein", { phone: "4045550101", startTime: "2026-11-04T15:00:00-05:00" }),
+        call(null, ["Signed"], false, "Main Number Forward To", { phone: "4045550101", startTime: "2026-11-06T09:00:00-05:00" }), // same person again: once
+        // Organic caller signed: not an ads case.
+        call(null, ["Opportunity"], true, "GMB - Roswell - Atlanta", { phone: "7705550199", startTime: "2026-11-03T10:00:00-05:00" }),
+        call(null, ["Signed"], false, "OUTBOUND - Weinstein", { phone: "7705550199", startTime: "2026-11-05T10:00:00-05:00" }),
+      ],
+      opts,
+    );
+    expect(x.campaigns[0]).toMatchObject({ signed: 1, opportunities: 1 });
+    expect(x.signed).toBe(1);
+  });
+
+  it("finds a first call from before the window, but only counts cases signed inside it", () => {
+    const x = costPerCase(
+      [{ name: "A", type: null, cost: 1000 }],
+      [
+        call("A", ["Opportunity"], true, "PPC - LP", { phone: "1112223333", startTime: "2026-08-20T10:00:00-05:00" }), // before window
+        call(null, ["Signed"], false, "OUTBOUND", { phone: "1112223333", startTime: "2026-09-15T10:00:00-05:00" }),
+        call("A", ["Signed"], true, "PPC - LP", { phone: "9998887777", startTime: "2026-08-25T10:00:00-05:00" }), // signed before window
+      ],
+      opts,
+    );
+    expect(x.campaigns[0]).toMatchObject({ signed: 1, opportunities: 0, firstTimeCalls: 0 });
   });
 
   it("flags a campaign at 2x the account's cost per case", () => {
