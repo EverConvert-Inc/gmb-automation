@@ -22,6 +22,7 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
     const [spend, tags, calls] = await Promise.all([
       db
         .select({
+          googleId: ppcCampaigns.googleAdsCampaignId,
           name: ppcCampaigns.name,
           type: ppcCampaigns.advertisingChannelType,
           cost: sql<string>`sum(${ppcAdsDaily.costMicros})`,
@@ -29,7 +30,7 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
         .from(ppcAdsDaily)
         .innerJoin(ppcCampaigns, eq(ppcAdsDaily.campaignId, ppcCampaigns.id))
         .where(and(eq(ppcAdsDaily.ppcClientId, c.id), gte(ppcAdsDaily.date, from), lte(ppcAdsDaily.date, to)))
-        .groupBy(ppcCampaigns.id, ppcCampaigns.name, ppcCampaigns.advertisingChannelType),
+        .groupBy(ppcCampaigns.id, ppcCampaigns.googleAdsCampaignId, ppcCampaigns.name, ppcCampaigns.advertisingChannelType),
       db
         .select({ tag: ppcCallrailTagCategories.callrailTagName })
         .from(ppcCallrailTagCategories)
@@ -38,7 +39,7 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
       pullCallCampaigns(c.companyId, addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS), to),
     ]);
     const result = costPerCase(
-      spend.map((s) => ({ name: s.name, type: s.type, cost: Number(s.cost ?? 0) / 1_000_000 })),
+      spend.map((s) => ({ id: s.googleId, name: s.name, type: s.type, cost: Number(s.cost ?? 0) / 1_000_000 })),
       calls,
       {
         signedTags: tags.length ? tags.map((t) => t.tag) : ["Signed"],

@@ -26,7 +26,7 @@ export const CPC_RULES = {
   minSpend: 500,
 };
 
-export type CampaignSpend = { name: string; type: string | null; cost: number };
+export type CampaignSpend = { id?: string; name: string; type: string | null; cost: number }; // id = Google Ads campaign id
 export type CallForCase = {
   campaign: string | null;
   source: string;
@@ -84,19 +84,27 @@ export function costPerCase(
     const s = norm(source);
     return ppc.some((f) => s.includes(f)) && !gmb.some((f) => s.includes(f)) && !/\b(gmb|gbp|lsa)\b/.test(s);
   };
+  // CallRail's campaign field holds the campaign NAME on some accounts
+  // (Weinstein: "Watkinsville Map 11.23") and its Google Ads ID on others
+  // (Humberto: "24264779449") — checked live, Dec 2026. Match either.
   const byName = new Map<string, CampaignCases>();
+  const byId = new Map<string, CampaignCases>();
   for (const c of campaigns) {
     const key = norm(c.name);
-    const cur = byName.get(key);
+    let cur = byName.get(key);
     if (cur) cur.cost += c.cost; // same name twice (e.g. a recreated campaign)
-    else byName.set(key, { name: c.name, type: c.type, cost: c.cost, firstTimeCalls: 0, opportunities: 0, signed: 0, costPerOpportunity: null, costPerCase: null });
+    else {
+      cur = { name: c.name, type: c.type, cost: c.cost, firstTimeCalls: 0, opportunities: 0, signed: 0, costPerOpportunity: null, costPerCase: null };
+      byName.set(key, cur);
+    }
+    if (c.id) byId.set(c.id.trim(), cur);
   }
 
   // Where a call came from: one of this account's campaigns, its PPC trackers
   // with no campaign on the call ("unplaced"), or not an ads call at all.
   type Origin = { kind: "campaign"; camp: CampaignCases } | { kind: "unplaced" } | { kind: "none" };
   const originOf = (call: CallForCase): Origin => {
-    const camp = call.campaign ? byName.get(norm(call.campaign)) : undefined;
+    const camp = call.campaign ? (byId.get(call.campaign.trim()) ?? byName.get(norm(call.campaign))) : undefined;
     if (camp) return { kind: "campaign", camp };
     // Credited to another account's campaign (shared CallRail company): not ours.
     if (call.campaign) return { kind: "none" };

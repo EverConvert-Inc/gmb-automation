@@ -57,6 +57,15 @@ describe("costPerCase", () => {
     expect(r.costPerCase).toBe(9120 / 4);
   });
 
+  it("matches CallRail's campaign by Google Ads id as well as by name (Humberto's calls carry the id)", () => {
+    const x = costPerCase(
+      [{ id: "24264779449", name: "Cumming Map 11.23.26", type: "SEARCH", cost: 2000 }],
+      [call("24264779449", ["Opportunity", "Signed"], true, "PPC - Landing Page")],
+      opts,
+    );
+    expect(x.campaigns[0]).toMatchObject({ name: "Cumming Map 11.23.26", signed: 1, opportunities: 1 });
+  });
+
   it("a GMB-tracker call credited to one of the account's campaigns (PMax via the profile) counts", () => {
     const x = costPerCase([{ name: "PM Maps All", type: "PERFORMANCE_MAX", cost: 2000 }], [call("PM Maps All", ["Signed"], true, "GMB - Atlanta")], opts);
     expect(x.signed).toBe(1);
