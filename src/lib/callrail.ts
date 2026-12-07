@@ -71,6 +71,9 @@ export type TrackerSourceTypes = Map<string, string>;
 // the previous name-only behaviour rather than dropping real calls.
 export async function listTrackerSourceTypes(
   companyId: string,
+  // strict: throw instead of returning an empty map (for callers that store
+  // a verdict once, e.g. the signed-case alert, and must retry instead).
+  opts: { strict?: boolean } = {},
 ): Promise<TrackerSourceTypes> {
   const map: TrackerSourceTypes = new Map();
   try {
@@ -79,15 +82,17 @@ export async function listTrackerSourceTypes(
     url.searchParams.set("company_id", companyId);
     url.searchParams.set("per_page", "250");
     const res = await fetch(url.toString(), { headers: authHeaders() });
-    if (!res.ok) return map;
+    if (!res.ok) throw new Error(`CallRail trackers fetch failed: ${res.status}`);
     const body = (await res.json()) as {
       trackers?: Array<{ id?: string; source?: { type?: string } | null }>;
     };
     for (const t of body.trackers ?? []) {
       if (t.id && t.source?.type) map.set(t.id, t.source.type);
     }
-  } catch {
+  } catch (e) {
+    if (opts.strict) throw e;
     // Same fail-soft rationale as the call_view pull in ppc-sync.ts.
+    return new Map();
   }
   return map;
 }

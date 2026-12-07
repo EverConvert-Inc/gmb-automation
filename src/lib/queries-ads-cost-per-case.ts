@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import { oauthCredentials, ppcAdsDaily, ppcCallrailTagCategories, ppcCampaigns, ppcClients } from "./db/schema";
 import { OPPORTUNITY_TAG, listTrackerSourceTypes, pullCallCampaigns, pullFormCampaigns } from "./callrail";
@@ -35,22 +35,53 @@ export async function refreshTokenFor(c: Client): Promise<string | null> {
   return cred ? decryptString(cred.refreshTokenEncrypted) : null;
 }
 
-async function callViewFor(c: Client): Promise<CallViewRow[]> {
+async function callViewFor(c: Client, strict: boolean): Promise<CallViewRow[]> {
   if (!c.customerId || !c.oauthTokenId) return [];
   try {
     const token = await refreshTokenFor(c);
     return token ? await pullCallViewRows(token, c.customerId) : [];
   } catch (e) {
+    // The signed-case alert stores its verdict once: fail and retry next
+    // hour rather than read an ad call as organic for good.
+    if (strict) throw e;
     console.error(`[cost-per-case] call_view pull failed for ${c.name} (${c.id}), continuing without it:`, e);
     return [];
   }
 }
 
-export async function forClient(c: Client, from: string, to: string): Promise<CostPerCaseRow> {
+// The client's real (Signed) and junk tags, as the daily sync reads them.
+export async function tagRules(clientId: string): Promise<{ signed: string[]; junk: string[] }> {
+  const rows = await db
+    .select({ tag: ppcCallrailTagCategories.callrailTagName, rollup: ppcCallrailTagCategories.rollup })
+    .from(ppcCallrailTagCategories)
+    .where(eq(ppcCallrailTagCategories.ppcClientId, clientId));
+  const signed = rows.filter((r) => r.rollup === "real").map((r) => r.tag);
+  return { signed: signed.length ? signed : ["Signed"], junk: rows.filter((r) => r.rollup === "junk").map((r) => r.tag) };
+}
+
+// Campaigns a call can carry that are never this account's: its LSA
+// campaigns, and every campaign of the other accounts on its CallRail company.
+async function foreignCampaignsFor(c: Client): Promise<Array<{ id: string; name: string }>> {
+  return db
+    .select({ id: ppcCampaigns.googleAdsCampaignId, name: ppcCampaigns.name })
+    .from(ppcCampaigns)
+    .innerJoin(ppcClients, eq(ppcCampaigns.ppcClientId, ppcClients.id))
+    .where(
+      or(
+        and(eq(ppcCampaigns.ppcClientId, c.id), sql`${ppcCampaigns.advertisingChannelType} = 'LOCAL_SERVICES'`),
+        and(ne(ppcClients.id, c.id), eq(ppcClients.callrailCompanyId, c.companyId ?? "")),
+      ),
+    );
+}
+
+// strict (the signed-case alert): any failed read throws instead of being
+// skipped, so nothing is decided on partial data.
+export async function forClient(c: Client, from: string, to: string, opts: { strict?: boolean } = {}): Promise<CostPerCaseRow> {
   if (!c.companyId) return { id: c.id, name: c.name, ok: false, error: "No CallRail linked." };
   try {
     const lookbackFrom = addDays(from, -FIRST_TOUCH_LOOKBACK_DAYS);
-    const [campaignRows, spend, tags, calls, callView, trackerTypes] = await Promise.all([
+    const strict = !!opts.strict;
+    const [campaignRows, spend, rules, foreign, calls, callView, trackerTypes] = await Promise.all([
       // Every campaign of the account, not only those that spent in the
       // window: a signed person's first call can be on one paused since.
       // LSA is never ads spend here (LSA campaigns can sit in the same
@@ -64,15 +95,13 @@ export async function forClient(c: Client, from: string, to: string): Promise<Co
         .from(ppcAdsDaily)
         .where(and(eq(ppcAdsDaily.ppcClientId, c.id), gte(ppcAdsDaily.date, from), lte(ppcAdsDaily.date, to)))
         .groupBy(ppcAdsDaily.campaignId),
-      db
-        .select({ tag: ppcCallrailTagCategories.callrailTagName })
-        .from(ppcCallrailTagCategories)
-        .where(and(eq(ppcCallrailTagCategories.ppcClientId, c.id), eq(ppcCallrailTagCategories.rollup, "real"))),
+      tagRules(c.id),
+      foreignCampaignsFor(c),
       // Calls and form fills, read further back than the window to find
       // signed people's first touch.
       Promise.all([pullCallCampaigns(c.companyId, lookbackFrom, to), pullFormCampaigns(c.companyId, lookbackFrom, to)]),
-      callViewFor(c),
-      listTrackerSourceTypes(c.companyId),
+      callViewFor(c, strict),
+      listTrackerSourceTypes(c.companyId, { strict }),
     ]);
     const [callList, formList] = calls;
     const costById = new Map(spend.map((s) => [s.campaignId, Number(s.cost ?? 0) / 1_000_000]));
@@ -81,7 +110,9 @@ export async function forClient(c: Client, from: string, to: string): Promise<Co
       campaignRows.map((r) => ({ id: r.googleId, name: r.name, type: r.type, cost: costById.get(r.id) ?? 0 })),
       [...matchedCalls, ...formList.map((f) => ({ ...f, form: true }))],
       {
-        signedTags: tags.length ? tags.map((t) => t.tag) : ["Signed"],
+        signedTags: rules.signed,
+        junkTags: rules.junk,
+        foreignCampaigns: foreign,
         opportunityTag: OPPORTUNITY_TAG,
         // The same tracker filters the CallRail sync scopes this client's PPC calls by.
         ppcTrackers: c.trackerFilters,

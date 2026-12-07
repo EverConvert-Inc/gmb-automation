@@ -122,9 +122,14 @@ export function personKey(call: Pick<CallForCase, "phone" | "id">): string {
   return call.phone ?? `call:${call.id ?? ""}`;
 }
 
-export function isSignedCall(call: Pick<CallForCase, "tags">, signedTags: string[]): boolean {
+// Signed the way the daily sync reads it: a Signed tag and no junk tag
+// (Junk > Real, resolveCallRollup) — "Signed, Client" is an existing client.
+export function isSignedCall(call: Pick<CallForCase, "tags">, signedTags: string[], junkTags: string[] = []): boolean {
+  const tags = call.tags.map(normTag);
+  const junk = junkTags.map(normTag);
+  if (tags.some((t) => junk.includes(t))) return false;
   const want = signedTags.map(normTag);
-  return call.tags.some((t) => want.includes(normTag(t)));
+  return tags.some((t) => want.includes(t));
 }
 
 export type AccountCases = {
@@ -144,9 +149,18 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 export function costPerCase(
   campaigns: CampaignSpend[],
   calls: CallForCase[],
-  opts: { signedTags: string[]; opportunityTag: string; ppcTrackers: string[]; gmbTrackers: string[]; windowFrom: string },
+  opts: {
+    signedTags: string[];
+    junkTags?: string[];
+    opportunityTag: string;
+    ppcTrackers: string[];
+    gmbTrackers: string[];
+    windowFrom: string;
+    // Campaigns that are NOT this account's: other accounts on the same
+    // CallRail company, and this account's LSA campaigns.
+    foreignCampaigns?: Array<{ id?: string; name: string }>;
+  },
 ): AccountCases {
-  const signedTags = opts.signedTags.map(norm);
   const oppTag = norm(opts.opportunityTag);
   const ppc = opts.ppcTrackers.map(norm).filter(Boolean);
   const gmb = opts.gmbTrackers.map(norm).filter(Boolean);
@@ -175,6 +189,9 @@ export function costPerCase(
     }
   }
 
+  const foreignIds = new Set((opts.foreignCampaigns ?? []).flatMap((f) => (f.id ? [f.id.trim()] : [])));
+  const foreignNames = new Set((opts.foreignCampaigns ?? []).map((f) => norm(f.name)));
+
   // Where a call came from: one of this account's campaigns, its PPC trackers
   // with no campaign on the call ("unplaced"), or not an ads call at all.
   type Origin = { kind: "campaign"; camp: CampaignCases } | { kind: "unplaced" } | { kind: "none" };
@@ -182,8 +199,12 @@ export function costPerCase(
     if (call.outbound || call.nonGoogle) return { kind: "none" };
     const camp = call.campaign ? (byId.get(call.campaign.trim()) ?? byName.get(norm(call.campaign))) : undefined;
     if (camp) return { kind: "campaign", camp };
-    // Credited to another account's campaign (shared CallRail company): not ours.
-    if (call.campaign) return { kind: "none" };
+    // Credited to another account's campaign (shared CallRail company) or an
+    // LSA campaign: not ours.
+    if (call.campaign && (foreignIds.has(call.campaign.trim()) || foreignNames.has(norm(call.campaign)))) return { kind: "none" };
+    // A campaign name we don't know is most often one renamed since the call
+    // (CallRail keeps the name it had then): judged like a call with no
+    // campaign, by Google's call records and the tracker.
     // Google matched it to one of this account's ads (call_view is per account).
     if (call.adCampaignId) {
       if (call.adCampaignType === "LOCAL_SERVICES") return { kind: "none" };
@@ -194,10 +215,11 @@ export function costPerCase(
     return fromAds ? { kind: "unplaced" } : { kind: "none" }; // LSA, GMB, organic: not ads
   };
 
-  // First touch: the Signed tag usually lands on a later call (an outbound
-  // callback, the main line), not the ad call the person first made — checked
-  // live, Dec 2026. A signed case belongs to wherever that caller FIRST called
-  // from, matched by phone number (calls before the window are read for this).
+  // First touch: intake usually tags Signed on the person's first call, but
+  // sometimes on a later one (a callback, the main line) — checked live Dec
+  // 2026: 3 of 77 signed people across Weinstein and Hodgins. A signed case
+  // belongs to wherever that caller FIRST called from, matched by phone
+  // number (calls before the window are read for this).
   const firstTouch = new Map<string, CallForCase>();
   for (const call of [...calls].sort((a, b) => a.startTime.localeCompare(b.startTime))) {
     if (call.outbound) continue; // the firm calling someone isn't how they found it
@@ -222,7 +244,7 @@ export function costPerCase(
     if (own.kind === "campaign" && call.firstCall) own.camp.firstTimeCalls += 1;
 
     // Signed cases: the caller's first touch, once per caller.
-    if (!tags.some((t) => signedTags.includes(t))) continue;
+    if (!isSignedCall(call, opts.signedTags, opts.junkTags)) continue;
     if (call.phone) {
       if (signedPhones.has(call.phone)) continue;
       signedPhones.add(call.phone);

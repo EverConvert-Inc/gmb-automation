@@ -48,7 +48,8 @@ describe("costPerCase", () => {
     call(null, ["Opportunity", "Signed"], true, "GMB - Roswell - Atlanta"),
     call(null, ["Signed"], true, "Main Number Forward To"),
   ];
-  const r = costPerCase(campaigns, calls, opts);
+  // "Lawrenceville Search" belongs to another account on the same CallRail company.
+  const r = costPerCase(campaigns, calls, { ...opts, foreignCampaigns: [{ name: "Lawrenceville Search" }] });
 
   it("ties cases to campaigns by name; keeps PPC-tracker calls without a campaign; drops other accounts', LSA, GMB and organic", () => {
     expect(r.campaigns.find((c) => c.name === "Watkinsville Map 11.23")).toMatchObject({ signed: 2, opportunities: 2, costPerCase: 900 });

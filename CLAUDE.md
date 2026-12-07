@@ -213,7 +213,7 @@ classification. A non-match falls back to tracker-name classification.
   campaign on Overview when one account is selected):
   read live from CallRail, whose `campaign` field holds the Google Ads campaign **name on some
   accounts and its id on others** — match both. A signed case is credited to the caller's
-  *first* call (by phone; Signed usually lands on a later callback). Only calls on one of the
+  *first* call (by phone; Signed is usually tagged on that first call, sometimes on a later callback). Only calls on one of the
   account's campaigns or its PPC trackers count — never LSA, GMB or organic — and
   `LOCAL_SERVICES` campaign spend is excluded. A call with no campaign is checked against
   `call_view` with the sync's own matcher (`matchAdCalls`), so an ad call on a Business
@@ -221,10 +221,17 @@ classification. A non-match falls back to tracker-name classification.
   Facebook/Yelp numbers never count, as in the sync.
 - **Signed-case alert** (`src/lib/ads-signed-alerts.ts`, job `ads-signed-alerts-job.ts`, hourly cron
   `ads-signed-alerts`): one Slack message per new signed case from ads — account, the campaign the
-  person first came from, and its cost (that campaign's spend since its previous signed case, or since
-  tracking started). It reports; it never judges. `ads_signed_cases` holds each person once per account.
-  **Forward only**: an account's first run stores what was already signed as `seed` and announces
-  nothing. Only calls/forms from the last 30 days are checked for new Signed tags.
+  person first came from, and its cost. It reports; it never judges. `ads_signed_cases` holds each
+  person once per account. **Forward only**: an account's first run stores everyone already signed
+  (180 days back) as `seed` and announces nothing; only calls/forms from the last 30 days are checked
+  for new Signed tags. A campaign case's cost = the campaign's spend since tracking started (live from
+  Google Ads) minus its earlier cases' costs, so no spend falls between cases; a case with no campaign
+  on the call shows the account's cost per case. Accounts sharing a CallRail company are decided
+  together (one owner per person). Every read is strict — a CallRail/Google Ads failure skips the
+  account until next hour, because a stored verdict is never revisited. Signed = Signed tag and no
+  junk tag (Junk > Real, like the sync). A campaign name CallRail has that the account doesn't (a
+  rename) falls back to Google's call records and the tracker; other accounts' and LSA campaigns are
+  never ours.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
   type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against
