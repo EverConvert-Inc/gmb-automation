@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { costPerCase } from "./ads-cost-per-case";
+import { costPerCase, matchAdCalls } from "./ads-cost-per-case";
+import type { CallViewRow } from "./google-ads";
 
 const opts = {
   signedTags: ["Signed"],
@@ -139,5 +140,100 @@ describe("costPerCase", () => {
   it("an account with spend and no case at all is one account-level finding", () => {
     const x = costPerCase([{ name: "A", type: null, cost: 3000 }], [call("A", ["Opportunity"])], opts);
     expect(x.findings).toEqual([expect.objectContaining({ kind: "account_no_case", campaign: null })]);
+  });
+
+  describe("Google's call records (call_view) and the sync's exclusions", () => {
+    const view = (start: string, dur: number, id: string, type = "PERFORMANCE_MAX"): CallViewRow =>
+      ({
+        startCallDateTime: start,
+        callDurationSeconds: dur,
+        callerAreaCode: "404",
+        campaignId: id,
+        campaignName: `c${id}`,
+        callTrackingDisplayLocation: "AD",
+        campaignAdvertisingChannelType: type,
+      }) as CallViewRow;
+    const trackers = { ppcTrackers: opts.ppcTrackers, gmbTrackers: opts.gmbTrackers };
+    const gmbCall = (phone: string, time: string, duration: number, tags: string[], extra = {}) => ({
+      ...call(null, tags, true, "GMB - Roswell - Atlanta", { phone, startTime: `2026-11-10T${time}-05:00` }),
+      duration,
+      ...extra,
+    });
+
+    it("a Business Profile call Google matched to a campaign is that campaign's case; an unmatched one stays organic", () => {
+      const calls = matchAdCalls(
+        [
+          gmbCall("4045550101", "10:00:00", 120, ["Opportunity", "Signed"]), // Google has it: 2s off, same length
+          gmbCall("4045550102", "11:00:00", 60, ["Opportunity", "Signed"]), // Google doesn't
+        ],
+        [view("2026-11-10 10:00:02", 120, "555")],
+        trackers,
+      );
+      const x = costPerCase([{ id: "555", name: "PM Maps", type: "PERFORMANCE_MAX", cost: 4000 }], calls, opts);
+      expect(x.campaigns[0]).toMatchObject({ signed: 1, opportunities: 1, firstTimeCalls: 1 });
+      expect(x.signed).toBe(1);
+    });
+
+    it("a match on an LSA campaign is never an ads case; one Google record backs one call", () => {
+      const calls = matchAdCalls(
+        [
+          gmbCall("4045550103", "10:00:00", 90, ["Signed"]),
+          gmbCall("4045550104", "10:00:01", 90, ["Signed"]), // same moment: the record is taken
+        ],
+        [view("2026-11-10 10:00:00", 90, "777", "LOCAL_SERVICES")],
+        trackers,
+      );
+      expect(calls.filter((c) => c.adCampaignId)).toHaveLength(1);
+      expect(costPerCase([{ id: "1", name: "S", type: "SEARCH", cost: 1000 }], calls, opts).signed).toBe(0);
+    });
+
+    it("outbound calls and Facebook/Yelp numbers are never matched or credited", () => {
+      const calls = matchAdCalls(
+        [
+          gmbCall("4045550105", "10:00:00", 120, ["Signed"], { outbound: true }),
+          { ...call(null, ["Opportunity", "Signed"], true, "PPC - Facebook Car Accident", { phone: "4045550106" }), trackerId: "TRK1" },
+        ],
+        [view("2026-11-10 10:00:00", 120, "555")],
+        trackers,
+        new Map([["TRK1", "facebook_paid"]]),
+      );
+      expect(calls[0].adCampaignId).toBeUndefined();
+      expect(calls[1].nonGoogle).toBe(true);
+      const x = costPerCase([{ id: "555", name: "PM Maps", type: "PERFORMANCE_MAX", cost: 4000 }], calls, opts);
+      expect(x.signed).toBe(0);
+      expect(x.opportunities).toBe(0);
+    });
+  });
+
+  it("the firm calling someone first isn't where they came from: the first inbound call is", () => {
+    const x = costPerCase(
+      [{ name: "A", type: null, cost: 2000 }],
+      [
+        { ...call(null, [], false, "PPC - LP", { phone: "4045550110", startTime: "2026-11-01T09:00:00-05:00" }), outbound: true },
+        call("A", ["Opportunity"], true, "PPC - LP", { phone: "4045550110", startTime: "2026-11-02T09:00:00-05:00" }),
+        call(null, ["Signed"], false, "OUTBOUND", { phone: "4045550110", startTime: "2026-11-03T09:00:00-05:00" }),
+      ],
+      opts,
+    );
+    expect(x.campaigns[0].signed).toBe(1);
+    expect(x.signedUnplaced).toBe(0);
+  });
+
+  it("tracker filters are whole words: 'Ads' doesn't match 'Chat Leads'", () => {
+    const x = costPerCase([{ name: "A", type: null, cost: 2000 }], [call(null, ["Opportunity", "Signed"], true, "Chat Leads")], opts);
+    expect(x.signed).toBe(0);
+  });
+
+  it("a case first touched on a campaign with no spend in the window still counts for that campaign", () => {
+    const x = costPerCase(
+      [
+        { name: "Live", type: null, cost: 3000 },
+        { name: "Paused in August", type: null, cost: 0 },
+      ],
+      [call("Paused in August", ["Signed"])],
+      opts,
+    );
+    expect(x.campaigns.find((c) => c.name === "Paused in August")).toMatchObject({ signed: 1, cost: 0 });
+    expect(x.signed).toBe(1);
   });
 });

@@ -978,6 +978,9 @@ export type CampaignCall = {
   tags: string[];
   startTime: string; // ISO timestamp
   phone: string | null; // the caller's number (the callee's, for outbound)
+  duration?: number | null; // seconds; calls only (for call_view matching)
+  outbound?: boolean; // the firm dialling out; calls only
+  trackerId?: string | null; // calls only
 };
 
 // Every call in a company for [fromDate, toDate] with the campaign CallRail
@@ -996,7 +999,10 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
     url.searchParams.set("per_page", "250");
     url.searchParams.set("start_date", fromDate);
     url.searchParams.set("end_date", toDate);
-    url.searchParams.set("fields", "tags,first_call,campaign,source_name,formatted_tracking_source,customer_phone_number");
+    url.searchParams.set(
+      "fields",
+      "tags,first_call,campaign,source_name,formatted_tracking_source,customer_phone_number,start_time,duration,direction,tracker_id",
+    );
     const res = await fetch(url.toString(), { headers: authHeaders() });
     if (!res.ok) throw new Error(`CallRail calls fetch failed: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as {
@@ -1008,6 +1014,9 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
         formatted_tracking_source?: string | null;
         start_time?: string | null;
         customer_phone_number?: string | null;
+        duration?: number | null;
+        direction?: string | null;
+        tracker_id?: string | null;
       }>;
       total_pages?: number;
     };
@@ -1019,6 +1028,9 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
         phone: c.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
         firstCall: c.first_call === true,
         tags: (c.tags ?? []).map((t) => (typeof t === "string" ? t : t.name)),
+        duration: typeof c.duration === "number" ? c.duration : null,
+        outbound: c.direction === "outbound",
+        trackerId: c.tracker_id ?? null,
       });
     }
     if (!body.total_pages || page >= body.total_pages) break;

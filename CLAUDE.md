@@ -215,7 +215,10 @@ classification. A non-match falls back to tracker-name classification.
   accounts and its id on others** — match both. A signed case is credited to the caller's
   *first* call (by phone; Signed usually lands on a later callback). Only calls on one of the
   account's campaigns or its PPC trackers count — never LSA, GMB or organic — and
-  `LOCAL_SERVICES` campaign spend is excluded.
+  `LOCAL_SERVICES` campaign spend is excluded. A call with no campaign is checked against
+  `call_view` with the sync's own matcher (`matchAdCalls`), so an ad call on a Business
+  Profile number counts for its campaign; outbound calls are never a first touch and
+  Facebook/Yelp numbers never count, as in the sync.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
   type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against

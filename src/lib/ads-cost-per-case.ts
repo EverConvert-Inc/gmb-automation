@@ -1,3 +1,6 @@
+import type { CallViewRow } from "./google-ads";
+import { createGmbAdMatcher, isNonGoogleTracker, matchesAnyFilter, type TrackerSourceTypes } from "./callrail";
+
 // Cost per case by campaign: each campaign's spend against the signed cases
 // (and opportunities) CallRail credited to it. Pure; the data is gathered in
 // queries-ads-cost-per-case.ts. Read-only like everything here.
@@ -12,6 +15,13 @@
 // ads cases (the first dry run counted them: Weinstein showed 57 signed when
 // 2 came through campaigns). A signed case is credited by the caller's FIRST
 // call (see costPerCase).
+//
+// A call with no campaign on it is also checked against Google Ads' own call
+// records (call_view) with the daily sync's matcher (createGmbAdMatcher):
+// an ad call that rang through a Business Profile (GMB) number is otherwise
+// read as organic. A match credits the matched campaign. Outbound calls are
+// never where someone came from, and Facebook/Yelp numbers never Google ads —
+// the same exclusions the sync makes.
 //
 // Judged over 90 days (a campaign signs a case a month at best) and relative
 // to the account's own cost per case — never a fixed dollar target:
@@ -35,7 +45,38 @@ export type CallForCase = {
   startTime: string; // ISO
   phone: string | null; // last 10 digits
   form?: boolean; // a form fill rather than a call
+  duration?: number | null; // calls only
+  outbound?: boolean; // the firm dialling out: never a first touch
+  trackerId?: string | null;
+  nonGoogle?: boolean; // a Facebook/Yelp number (set by matchAdCalls)
+  adCampaignId?: string | null; // Google's call_view says this call came from that campaign
+  adCampaignType?: string | null;
 };
+
+// Marks Facebook/Yelp-number calls and checks the calls the daily sync would
+// check (inbound, on a PPC or GMB tracker) against call_view — same matcher,
+// same scope, so a call_view record backs at most one call. A call CallRail
+// already credited to a campaign still takes its record, as in the sync.
+export function matchAdCalls(
+  calls: CallForCase[],
+  callViewRows: CallViewRow[],
+  trackers: { ppcTrackers: string[]; gmbTrackers: string[] },
+  trackerTypes?: TrackerSourceTypes,
+): CallForCase[] {
+  const lower = (fs: string[]) => fs.map((f) => f.trim().toLowerCase()).filter(Boolean);
+  const ppc = lower(trackers.ppcTrackers);
+  const gmb = lower(trackers.gmbTrackers);
+  const matcher = createGmbAdMatcher(callViewRows);
+  return calls.map((call) => {
+    if (call.form || call.outbound) return call;
+    if (isNonGoogleTracker(call.trackerId, trackerTypes)) return { ...call, nonGoogle: true };
+    const tracker = call.source.toLowerCase();
+    if (!matchesAnyFilter(tracker, ppc) && !matchesAnyFilter(tracker, gmb)) return call;
+    const m = matcher.match(call.startTime.slice(0, 10), call.startTime, call.duration ?? null, call.phone);
+    if (!m.matched || !m.bestCandidate) return call;
+    return { ...call, adCampaignId: m.bestCandidate.campaignId, adCampaignType: m.bestCandidate.campaignAdvertisingChannelType };
+  });
+}
 
 // A form with no campaign on it is an ads form when its traffic source is paid Google.
 const PAID_FORM_SOURCE = /\b(google ads|adwords|google paid|paid search|ppc|cpc)\b/;
@@ -85,9 +126,11 @@ export function costPerCase(
   const oppTag = norm(opts.opportunityTag);
   const ppc = opts.ppcTrackers.map(norm).filter(Boolean);
   const gmb = opts.gmbTrackers.map(norm).filter(Boolean);
+  // Whole-word, like the sync: a substring match read "Chat Leads" and
+  // "Findlaw Leads" as the filter "ads".
   const onPpcTracker = (source: string) => {
     const s = norm(source);
-    return ppc.some((f) => s.includes(f)) && !gmb.some((f) => s.includes(f)) && !/\b(gmb|gbp|lsa)\b/.test(s);
+    return matchesAnyFilter(s, ppc) && !matchesAnyFilter(s, gmb) && !/\b(gmb|gbp|lsa)\b/.test(s);
   };
   // CallRail's campaign field holds the campaign NAME on some accounts
   // (Weinstein: "Watkinsville Map 11.23") and its Google Ads ID on others
@@ -112,10 +155,17 @@ export function costPerCase(
   // with no campaign on the call ("unplaced"), or not an ads call at all.
   type Origin = { kind: "campaign"; camp: CampaignCases } | { kind: "unplaced" } | { kind: "none" };
   const originOf = (call: CallForCase): Origin => {
+    if (call.outbound || call.nonGoogle) return { kind: "none" };
     const camp = call.campaign ? (byId.get(call.campaign.trim()) ?? byName.get(norm(call.campaign))) : undefined;
     if (camp) return { kind: "campaign", camp };
     // Credited to another account's campaign (shared CallRail company): not ours.
     if (call.campaign) return { kind: "none" };
+    // Google matched it to one of this account's ads (call_view is per account).
+    if (call.adCampaignId) {
+      if (call.adCampaignType === "LOCAL_SERVICES") return { kind: "none" };
+      const ad = byId.get(call.adCampaignId.trim());
+      return ad ? { kind: "campaign", camp: ad } : { kind: "unplaced" };
+    }
     const fromAds = call.form ? PAID_FORM_SOURCE.test(norm(call.source)) : onPpcTracker(call.source);
     return fromAds ? { kind: "unplaced" } : { kind: "none" }; // LSA, GMB, organic: not ads
   };
@@ -126,6 +176,7 @@ export function costPerCase(
   // from, matched by phone number (calls before the window are read for this).
   const firstTouch = new Map<string, CallForCase>();
   for (const call of [...calls].sort((a, b) => a.startTime.localeCompare(b.startTime))) {
+    if (call.outbound) continue; // the firm calling someone isn't how they found it
     if (call.phone && !firstTouch.has(call.phone)) firstTouch.set(call.phone, call);
   }
   const inWindow = (call: CallForCase) => call.startTime.slice(0, 10) >= opts.windowFrom;
