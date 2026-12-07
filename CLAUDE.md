@@ -202,6 +202,13 @@ classification. A non-match falls back to tracker-name classification.
   channel by cron `ads-morning-brief` (13:00 UTC) via `src/lib/ads-slack.ts`. Headline suggestions
   (`src/lib/ads-headlines.ts`, Gemini) are drafts re-checked for length and bar-rule
   claims; nothing is ever written to Google Ads.
+- **Calls are not leads.** CallRail first-time PPC calls are mostly hang-ups, wrong numbers
+  and out-of-practice callers (checked live: Weinstein's 35 in a week held 0 case
+  conversations). The lead count is **opportunities** — first-time calls the intake team
+  tagged `Opportunity` (`OPPORTUNITY_TAG` in `callrail.ts`), stored per channel in
+  `ppc_callrail_daily.tag_category_breakdown` and read by `queries-callrail-opportunities.ts`.
+  Rows synced before the count existed lack the key and read as "not counted", never 0.
+  Label raw counts "first-time calls"; cost judgments use opportunities (and signed).
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
   type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against

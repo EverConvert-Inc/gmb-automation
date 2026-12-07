@@ -16,6 +16,8 @@ const account = (name: string, flagged: boolean) =>
     conv30: 50,
     calls7: 9,
     callsPrior7: 9,
+    opps7: 2,
+    oppsPrior7: 2,
     signed7: 1,
     searchTermsSynced: true,
     scale: null,
@@ -28,7 +30,7 @@ describe("briefToSlack", () => {
   const b = {
     through: "2026-12-02",
     windowFrom: "2026-11-26",
-    totals: { spendYesterday: 580, spend7: 4000, conv7: 12, calls7: 18, signed7: 2 },
+    totals: { spendYesterday: 580, spend7: 4000, conv7: 12, calls7: 18, opps7: 4, signed7: 2 },
     accounts: [account("Atlanta", true), account("Quiet Co", false)],
   };
   const json = JSON.stringify(briefToSlack(b, "https://gmb-automation.vercel.app/"));
@@ -36,7 +38,9 @@ describe("briefToSlack", () => {
   it("groups by what to do, one short line per account, quiet ones only counted", () => {
     expect(json).toContain("Google Ads · Wed, Dec 2");
     expect(json).toContain("*Spent yesterday*\\n$580");
-    expect(json).toContain("*Last 7 days*\\n$4,000 · 18 calls");
+    expect(json).toContain("*Last 7 days*\\n$4,000");
+    expect(json).toContain("*First-time calls*\\n18");
+    expect(json).toContain("*Opportunities · signed*\\n4 · 2 ($1,000 per opportunity)");
     expect(json).toContain("*Add as negatives*");
     expect(json).toContain("<https://gmb-automation.vercel.app/ads/overview?account=Atlanta|Atlanta>  “free lawyer” — $500");
     expect(json).not.toContain("Quiet Co");

@@ -5,6 +5,7 @@ import { addDays } from "./ads-account-health";
 import { BRIEF, buildBrief, orderBriefs, type AccountBrief, type BriefCandidate } from "./ads-morning-brief";
 import { getAccountHealthOverview } from "./queries-ads-health";
 import { getCallQualityByClientReport } from "./queries-call-quality";
+import { getOpportunitiesByClient } from "./queries-callrail-opportunities";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { enumLabel } from "./google-ads-format";
 
@@ -16,7 +17,8 @@ import { enumLabel } from "./google-ads-format";
 export type MorningBrief = {
   through: string; // last complete day (yesterday, Eastern)
   windowFrom: string;
-  totals: { spendYesterday: number; spend7: number; conv7: number; calls7: number; signed7: number };
+  // opps7 is null until every CallRail-linked account's week is counted.
+  totals: { spendYesterday: number; spend7: number; conv7: number; calls7: number; opps7: number | null; signed7: number };
   accounts: AccountBrief[];
 };
 
@@ -31,7 +33,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
   const fromPrior = addDays(through, -(BRIEF.windowDays * 2 - 1));
   const from30 = addDays(through, -(BRIEF.baselineDays - 1));
 
-  const [clients, daily, campaigns, terms, coverage, callQuality, callQualityPrior, health] = await Promise.all([
+  const [clients, daily, campaigns, terms, coverage, callQuality, callQualityPrior, health, opps, oppsPrior] = await Promise.all([
     db
       .select({ id: ppcClients.id, name: ppcClients.name, callrailCompanyId: ppcClients.callrailCompanyId })
       .from(ppcClients)
@@ -101,6 +103,8 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
     getCallQualityByClientReport({ from: from7, to: through }),
     getCallQualityByClientReport({ from: fromPrior, to: addDays(from7, -1) }),
     getAccountHealthOverview(through),
+    getOpportunitiesByClient(from7, through),
+    getOpportunitiesByClient(fromPrior, addDays(from7, -1)),
   ]);
 
   const dailyBy = new Map<string, typeof daily>();
@@ -155,6 +159,9 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       conv30: sum(from30, through, "conversions"),
       calls7: c.callrailCompanyId ? callsFor(c.id, "firstTimeCalls") : null,
       callsPrior7: c.callrailCompanyId ? callsFor(c.id, "firstTimeCalls", callQualityPrior) : null,
+      // No stored CallRail day in the window = no calls = 0 opportunities.
+      opps7: c.callrailCompanyId ? (opps.has(c.id) ? (opps.get(c.id) ?? null) : 0) : null,
+      oppsPrior7: c.callrailCompanyId ? (oppsPrior.has(c.id) ? (oppsPrior.get(c.id) ?? null) : 0) : null,
       signed7: c.callrailCompanyId ? callsFor(c.id, "real") : null,
       candidates: candidatesBy.get(c.id) ?? [],
       searchTermsSynced: (coverageBy.get(c.id) ?? 0) >= BRIEF.windowDays,
@@ -162,16 +169,15 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
     });
   });
 
-  const totals = accounts.reduce(
-    (t, a) => ({
-      spendYesterday: t.spendYesterday + a.spendYesterday,
-      spend7: t.spend7 + a.spend7,
-      conv7: t.conv7 + a.conv7,
-      calls7: t.calls7 + (a.calls7 ?? 0),
-      signed7: t.signed7 + (a.signed7 ?? 0),
-    }),
-    { spendYesterday: 0, spend7: 0, conv7: 0, calls7: 0, signed7: 0 },
-  );
+  const linked = accounts.filter((a) => a.calls7 !== null);
+  const totals = {
+    spendYesterday: accounts.reduce((t, a) => t + a.spendYesterday, 0),
+    spend7: accounts.reduce((t, a) => t + a.spend7, 0),
+    conv7: accounts.reduce((t, a) => t + a.conv7, 0),
+    calls7: linked.reduce((t, a) => t + (a.calls7 ?? 0), 0),
+    opps7: linked.some((a) => a.opps7 === null) ? null : linked.reduce((t, a) => t + (a.opps7 ?? 0), 0),
+    signed7: linked.reduce((t, a) => t + (a.signed7 ?? 0), 0),
+  };
 
   return { through, windowFrom: from7, totals, accounts: orderBriefs(accounts) };
 }

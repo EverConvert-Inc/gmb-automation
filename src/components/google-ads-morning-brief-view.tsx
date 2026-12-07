@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { GoogleAdsHeadlineSuggest } from "@/components/google-ads-headline-suggest";
-import { BRIEF, BRIEF_SECTIONS, type AccountBrief } from "@/lib/ads-morning-brief";
+import { BRIEF, BRIEF_SECTIONS, OPPORTUNITIES_COUNTED_FROM, callLine, type AccountBrief } from "@/lib/ads-morning-brief";
 import type { MorningBrief } from "@/lib/queries-ads-morning-brief";
 import type { HeadlineRound } from "@/lib/queries-ads-headline-suggestions";
 import { fmtDay } from "@/components/ads-dashboard-ui";
@@ -15,9 +15,9 @@ const conv = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(
 // signed cases only when there are any.
 function statLine(a: AccountBrief): string {
   const parts = [`Yesterday ${money0(a.spendYesterday)} (usual ${money0(a.spendUsual)}/day)`, `7 days ${money0(a.spend7)}`];
-  if (a.calls7 !== null) parts.push(`${a.calls7} call${a.calls7 === 1 ? "" : "s"}`);
+  const calls = callLine(a, OPPORTUNITIES_COUNTED_FROM);
+  if (calls) parts.push(calls);
   parts.push(`${conv(a.conv7)} Google conversion${a.conv7 === 1 ? "" : "s"}`);
-  if (a.signed7) parts.push(`${a.signed7} signed`);
   return parts.join(" · ");
 }
 
@@ -67,7 +67,11 @@ export function GoogleAdsMorningBriefView({ b, headlineRounds = {} }: { b: Morni
   const active = b.accounts.filter((a) => a.items.length > 0);
   const quiet = b.accounts.filter((a) => a.items.length === 0);
   const urgent = active.filter((a) => a.urgency === 0).length;
-  const totalCalls = b.totals.calls7;
+  const t = b.totals;
+  const leads =
+    t.opps7 === null
+      ? `${t.calls7} first-time calls (opportunities counted from ${OPPORTUNITIES_COUNTED_FROM}) and ${t.signed7} signed`
+      : `${t.calls7} first-time calls, ${t.opps7} opportunities and ${t.signed7} signed`;
 
   return (
     <div className="space-y-6">
@@ -76,7 +80,7 @@ export function GoogleAdsMorningBriefView({ b, headlineRounds = {} }: { b: Morni
         <h1 className="font-display text-3xl font-bold tracking-tight">Morning brief</h1>
         <p className="mt-2 max-w-3xl text-base">
           {b.accounts.length} accounts spent <span className="font-semibold">{money0(b.totals.spendYesterday)}</span> yesterday
-          and {money0(b.totals.spend7)} this week for <span className="font-semibold">{totalCalls} calls</span>.{" "}
+          and {money0(b.totals.spend7)} this week: <span className="font-semibold">{leads}</span>.{" "}
           {active.length === 0
             ? "Nothing needs doing."
             : `${active.length} need${active.length === 1 ? "s" : ""} something${urgent > 0 ? `, ${urgent} urgently` : ""}.`}

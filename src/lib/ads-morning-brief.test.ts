@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBrief, orderBriefs, type BriefInputs } from "./ads-morning-brief";
+import { buildBrief, callLine, orderBriefs, type BriefInputs } from "./ads-morning-brief";
 
 const base = (over: Partial<BriefInputs> = {}): BriefInputs => ({
   clientId: "c",
@@ -14,6 +14,8 @@ const base = (over: Partial<BriefInputs> = {}): BriefInputs => ({
   conv30: 50, // $180 cost per lead
   calls7: 10,
   callsPrior7: 10,
+  opps7: 3,
+  oppsPrior7: 3,
   signed7: 0,
   candidates: [],
   searchTermsSynced: true,
@@ -85,14 +87,32 @@ describe("negatives and campaigns (tracking OK)", () => {
 });
 
 describe("getting more expensive", () => {
-  it("judges cost per call when CallRail is linked", () => {
-    const b = buildBrief(base({ spend7: 2100, calls7: 7, spendPrior7: 1500, callsPrior7: 7 }));
-    expect(b.items.find((x) => x.kind === "cost")?.text).toBe("Cost per call up 40% this week: $300 vs $214 (7 calls vs 7).");
+  it("judges cost per opportunity when CallRail is linked — never raw first-time calls", () => {
+    const b = buildBrief(base({ spend7: 2100, calls7: 30, opps7: 7, spendPrior7: 1500, callsPrior7: 30, oppsPrior7: 7 }));
+    expect(b.items.find((x) => x.kind === "cost")?.text).toBe("Cost per opportunity up 40% this week: $300 vs $214 (7 opportunities vs 7).");
+  });
+  it("doesn't judge cost until both weeks' opportunities are counted", () => {
+    const b = buildBrief(base({ spend7: 2100, opps7: 7, spendPrior7: 1500, oppsPrior7: null }));
+    expect(b.items.find((x) => x.kind === "cost")).toBeUndefined();
   });
   it("falls back to Google conversions without CallRail, and ignores thin weeks", () => {
-    const noCallrail = base({ calls7: null, callsPrior7: null, spend7: 2100, conv7: 7, spendPrior7: 1500, convPrior7: 7 });
+    const noCallrail = base({ calls7: null, callsPrior7: null, opps7: null, oppsPrior7: null, spend7: 2100, conv7: 7, spendPrior7: 1500, convPrior7: 7 });
     expect(buildBrief(noCallrail).items.find((x) => x.kind === "cost")?.text).toMatch(/^Cost per conversion up 40%/);
-    expect(buildBrief(base({ spend7: 2000, calls7: 2, spendPrior7: 1000, callsPrior7: 6 })).items.find((x) => x.kind === "cost")).toBeUndefined();
+    expect(buildBrief(base({ spend7: 2000, opps7: 2, spendPrior7: 1000, oppsPrior7: 6 })).items.find((x) => x.kind === "cost")).toBeUndefined();
+  });
+});
+
+describe("callLine", () => {
+  it("first-time calls, opportunities, signed and the cost of each", () => {
+    expect(callLine({ spend7: 2461, calls7: 35, opps7: 3, signed7: 1 }, "Dec 7")).toBe(
+      "35 first-time calls · 3 opportunities · 1 signed · $820 per opportunity · $2,461 per signed",
+    );
+  });
+  it("says when opportunities aren't counted yet, and skips costs it can't compute", () => {
+    expect(callLine({ spend7: 500, calls7: 12, opps7: null, signed7: 0 }, "Dec 7")).toBe(
+      "12 first-time calls · opportunities counted from Dec 7 · 0 signed",
+    );
+    expect(callLine({ spend7: 500, calls7: null, opps7: null, signed7: null }, "Dec 7")).toBeNull();
   });
 });
 

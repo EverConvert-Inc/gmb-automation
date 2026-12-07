@@ -35,9 +35,11 @@ export const BRIEF = {
   baselineDays: 30,
   baselineMinConversions: 3,
   // Getting more expensive: cost per lead up this much week over week, on at
-  // least this many leads in each week.
+  // least this many leads in each week (opportunities when CallRail is linked,
+  // Google conversions otherwise).
   costRiseShare: 0.3,
   costMinLeads: 5,
+  costMinOpportunities: 4,
   maxItems: 5,
 };
 
@@ -64,6 +66,10 @@ export type BriefInputs = {
   conv30: number;
   calls7: number | null; // CallRail first-time calls, PPC + PMax; null = no CallRail
   callsPrior7: number | null;
+  // First-time calls tagged Opportunity (real case conversations), PPC + PMax;
+  // null = no CallRail, or not counted yet for part of the window.
+  opps7: number | null;
+  oppsPrior7: number | null;
   signed7: number | null; // CallRail signed cases, PPC + PMax
   candidates: BriefCandidate[]; // terms and campaigns with spend and no conversion in the window
   searchTermsSynced: boolean; // the window's search terms are fully synced
@@ -83,6 +89,7 @@ export type AccountBrief = {
   spend7: number;
   conv7: number;
   calls7: number | null;
+  opps7: number | null;
   signed7: number | null;
   costPerLead: number | null; // Google-conversion baseline, when it can be trusted
   items: BriefItem[];
@@ -181,21 +188,25 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     notes.push(`Only ${plural(i.conv30, "Google conversion")} in ${BRIEF.baselineDays} days — too few to judge search terms or campaigns.`);
   }
 
-  // 5. Cost per lead, week over week — on calls when CallRail is linked
-  // (they're the leads), else on Google conversions.
-  const useCalls = i.calls7 !== null && i.callsPrior7 !== null;
-  const leadsNow = useCalls ? (i.calls7 ?? 0) : i.conv7;
-  const leadsBefore = useCalls ? (i.callsPrior7 ?? 0) : i.convPrior7;
-  if (leadsNow >= BRIEF.costMinLeads && leadsBefore >= BRIEF.costMinLeads) {
+  // 5. Cost per lead, week over week. With CallRail the lead is an
+  // opportunity (a real case conversation) — never raw first-time calls,
+  // which are mostly hang-ups and wrong numbers. Not judged until both weeks
+  // are counted. Without CallRail, Google conversions.
+  const useOpps = i.calls7 !== null;
+  const leadsNow = useOpps ? i.opps7 : i.conv7;
+  const leadsBefore = useOpps ? i.oppsPrior7 : i.convPrior7;
+  const minLeads = useOpps ? BRIEF.costMinOpportunities : BRIEF.costMinLeads;
+  if (leadsNow !== null && leadsBefore !== null && leadsNow >= minLeads && leadsBefore >= minLeads) {
     const now = i.spend7 / leadsNow;
     const before = i.spendPrior7 / leadsBefore;
     const rise = before > 0 ? now / before - 1 : 0;
     if (rise >= BRIEF.costRiseShare) {
-      const unit = useCalls ? "call" : "conversion";
+      const unit = useOpps ? "opportunity" : "conversion";
+      const units = useOpps ? "opportunities" : "conversions";
       items.push({
         kind: "cost",
-        text: `Cost per ${unit} up ${Math.round(rise * 100)}% this week: ${usd(now)} vs ${usd(before)} (${plural(leadsNow, unit)} vs ${conv(leadsBefore)}).`,
-        short: `${usd(now)} per ${unit}, was ${usd(before)} (+${Math.round(rise * 100)}%, ${plural(leadsNow, unit)} vs ${conv(leadsBefore)})`,
+        text: `Cost per ${unit} up ${Math.round(rise * 100)}% this week: ${usd(now)} vs ${usd(before)} (${plural(leadsNow, unit, units)} vs ${conv(leadsBefore)}).`,
+        short: `${usd(now)} per ${unit}, was ${usd(before)} (+${Math.round(rise * 100)}%, ${plural(leadsNow, unit, units)} vs ${conv(leadsBefore)})`,
         dollars: (now - before) * leadsNow,
       });
     }
@@ -213,6 +224,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     spend7: i.spend7,
     conv7: i.conv7,
     calls7: i.calls7,
+    opps7: i.opps7,
     signed7: i.signed7,
     costPerLead: baseline,
     items,
@@ -225,3 +237,21 @@ export function buildBrief(i: BriefInputs): AccountBrief {
 export function orderBriefs(briefs: AccountBrief[]): AccountBrief[] {
   return [...briefs].sort((a, b) => a.urgency - b.urgency || b.atStake - a.atStake || b.spend7 - a.spend7);
 }
+
+// "35 first-time calls · 3 opportunities · 1 signed · $70 per opportunity ·
+// $2,461 per signed" — the account's week in CallRail terms. First-time calls
+// are labelled as such: most are hang-ups, wrong numbers and out-of-practice
+// calls, so they are never called leads.
+export function callLine(a: Pick<AccountBrief, "spend7" | "calls7" | "opps7" | "signed7">, countedFrom: string): string | null {
+  if (a.calls7 === null) return null;
+  const parts = [`${plural(a.calls7, "first-time call")}`];
+  if (a.opps7 === null) parts.push(`opportunities counted from ${countedFrom}`);
+  else parts.push(plural(a.opps7, "opportunity", "opportunities"));
+  parts.push(`${conv(a.signed7 ?? 0)} signed`);
+  if (a.opps7) parts.push(`${usd(a.spend7 / a.opps7)} per opportunity`);
+  if (a.signed7) parts.push(`${usd(a.spend7 / a.signed7)} per signed`);
+  return parts.join(" · ");
+}
+
+// When the sync started counting opportunities (first day it wrote them).
+export const OPPORTUNITIES_COUNTED_FROM = "Dec 7";

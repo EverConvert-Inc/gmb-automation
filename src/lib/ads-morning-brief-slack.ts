@@ -1,5 +1,5 @@
 import type { MorningBrief } from "./queries-ads-morning-brief";
-import { BRIEF_SECTIONS } from "./ads-morning-brief";
+import { BRIEF_SECTIONS, OPPORTUNITIES_COUNTED_FROM } from "./ads-morning-brief";
 
 // The morning brief as a Slack message (incoming-webhook Block Kit). Pure.
 //
@@ -39,7 +39,15 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
       type: "section",
       fields: [
         { type: "mrkdwn", text: `*Spent yesterday*\n${usd(b.totals.spendYesterday)}` },
-        { type: "mrkdwn", text: `*Last 7 days*\n${usd(b.totals.spend7)} · ${b.totals.calls7} calls` },
+        { type: "mrkdwn", text: `*Last 7 days*\n${usd(b.totals.spend7)}` },
+        { type: "mrkdwn", text: `*First-time calls*\n${b.totals.calls7}` },
+        {
+          type: "mrkdwn",
+          text:
+            b.totals.opps7 === null
+              ? `*Opportunities · signed*\ncounted from ${OPPORTUNITIES_COUNTED_FROM} · ${b.totals.signed7} signed`
+              : `*Opportunities · signed*\n${b.totals.opps7} · ${b.totals.signed7}${b.totals.opps7 ? ` (${usd(b.totals.spend7 / b.totals.opps7)} per opportunity)` : ""}`,
+        },
       ],
     },
   ];
@@ -72,6 +80,6 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
     ],
   });
 
-  const summary = `${usd(b.totals.spendYesterday)} yesterday, ${usd(b.totals.spend7)} and ${b.totals.calls7} calls in 7 days · ${active.length} account${active.length === 1 ? "" : "s"} flagged`;
+  const summary = `${usd(b.totals.spendYesterday)} yesterday, ${usd(b.totals.spend7)} in 7 days · ${active.length} account${active.length === 1 ? "" : "s"} flagged`;
   return { text: `Google Ads · ${day(b.through)} — ${summary}`, blocks };
 }

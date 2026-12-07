@@ -208,9 +208,19 @@ export type CallrailRollupCounts = {
   unclassified: number;
 };
 
+// The tag the intake team puts on every real case conversation ("Opportunity,
+// MVA, No Case", "Opportunity, MVA, Signed" — seen across clients, Dec 2026).
+// First-time calls carrying it are the lead count: raw first-time calls are
+// mostly hang-ups, wrong numbers and out-of-practice calls.
+export const OPPORTUNITY_TAG = "opportunity";
+
 export type CallrailChannelBucket = {
   totalCalls: number;
   firstTimeCalls: number;
+  // First-time calls tagged Opportunity (OPPORTUNITY_TAG). Always set by the
+  // current sync (0 included); absent on rows synced before it existed —
+  // readers treat a row without it as "not counted", never as zero.
+  opportunities?: number;
   tagCategoryBreakdown: Record<string, number>;
   rollupCounts: CallrailRollupCounts;
   // PMax-only reconciliation against Google Ads' call_view — how many
@@ -640,6 +650,7 @@ export async function pullCallsForCompany(
     return {
       totalCalls: 0,
       firstTimeCalls: 0,
+      opportunities: 0,
       tagCategoryBreakdown: {},
       rollupCounts: newRollupCounts(),
     };
@@ -790,6 +801,9 @@ export async function pullCallsForCompany(
           bucket.channelBreakdown[channel] ?? newChannelBucket();
         channelBucket.totalCalls += 1;
         if (isFirstTime) channelBucket.firstTimeCalls += 1;
+        if (isFirstTime && tagNamesLower.includes(OPPORTUNITY_TAG)) {
+          channelBucket.opportunities = (channelBucket.opportunities ?? 0) + 1;
+        }
         // tagCategoryBreakdown: same first-time-only scoping as the flat
         // block above.
         if (isFirstTime) {

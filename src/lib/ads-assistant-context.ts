@@ -134,11 +134,11 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
 
   const out: string[] = [
     `DATA through ${through} (yesterday, Eastern). This week = ${w0}..${through}. Last week = ${p0}..${addDays(w0, -1)}. 30 days = ${m0}..${through}. Previous 30 days = ${mp0}..${addDays(m0, -1)}.`,
-    "Money in USD. conv = Google Ads conversions. calls = CallRail first-time calls from PPC + PMax (GMB excluded) — the real leads. signed = CallRail Signed-tagged calls (tagging lags). Search terms come from Search campaigns only; PMax spend has no terms.",
+    "Money in USD. conv = Google Ads conversions. calls = CallRail first-time calls from PPC + PMax (GMB excluded) — NOT leads: most are hang-ups, wrong numbers and out-of-practice callers. opps = opportunities, first-time calls the intake team tagged Opportunity (a real case conversation) — the real leads; '—' = not counted yet for that week. signed = CallRail Signed-tagged calls (tagging lags). Search terms come from Search campaigns only; PMax spend has no terms.",
     "",
     "Every section names its source ids in [brackets]; cite them after claims.",
     "PORTFOLIO [P] — this week (last week in brackets), per account:",
-    "account | spend | calls | Google conv | cost per call | spend on search terms with 0 conv this week | spend on campaigns with 0 conv this week",
+    "account | spend | calls | opps this week | signed this week | Google conv | cost per call | spend on search terms with 0 conv this week | spend on campaigns with 0 conv this week",
   ];
   const accountLines: string[] = [];
   const portfolio: PortfolioRow[] = [];
@@ -187,7 +187,7 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
       deadCampaignSpend7: deadCamps,
     });
     out.push(
-      `${c.name} [${src.overview}] | $${spend7} [$${spendP7}] | ${c7 ?? "no CallRail"}${cP7 !== null ? ` [${cP7}]` : ""} | ${conv7} [${convP7}] | ${c7 ? `$${Math.round(spend7 / c7)}` : "—"}${cP7 ? ` [$${Math.round(spendP7 / cP7)}]` : ""} | $${deadTerms} | $${deadCamps}`,
+      `${c.name} [${src.overview}] | $${spend7} [$${spendP7}] | ${c7 ?? "no CallRail"}${cP7 !== null ? ` [${cP7}]` : ""} | ${c.callrail ? (briefBy.get(c.id)?.opps7 ?? "—") : "—"} | ${c.callrail ? (briefBy.get(c.id)?.signed7 ?? 0) : "—"} | ${conv7} [${convP7}] | ${c7 ? `$${Math.round(spend7 / c7)}` : "—"}${cP7 ? ` [$${Math.round(spendP7 / cP7)}]` : ""} | $${deadTerms} | $${deadCamps}`,
     );
 
     const h = healthBy.get(c.id);

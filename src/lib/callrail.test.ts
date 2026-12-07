@@ -586,6 +586,45 @@ describe("pullCallsForCompany — Real/Junk scoped differently", () => {
   });
 });
 
+describe("pullCallsForCompany — opportunities", () => {
+  beforeEach(() => {
+    process.env.CALLRAIL_API_KEY = "test-key";
+    process.env.CALLRAIL_ACCOUNT_ID = "AC1";
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.CALLRAIL_API_KEY;
+    delete process.env.CALLRAIL_ACCOUNT_ID;
+  });
+
+  it("counts first-time calls tagged Opportunity per channel (any case), not repeat calls or other tags", async () => {
+    const call = (id: string, tags: string[], first: boolean, source = "PPC - Landing Page"): MockCall => ({
+      id,
+      start_time: "2026-12-07T10:00:00-05:00",
+      duration: 300,
+      tags,
+      source_name: source,
+      first_call: first,
+    });
+    const calls: MockCall[] = [
+      call("a", ["Opportunity", "MVA", "No Case"], true),
+      call("b", ["opportunity", "MVA", "Signed"], true),
+      call("c", ["Opportunity", "MVA"], false), // repeat call
+      call("d", ["Wrong Number"], true),
+      call("e", ["Abandoned"], true),
+      call("f", ["Opportunity"], true, "GMB - Atlanta"),
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockCallsResponse(calls)));
+
+    const [day] = await pullCallsForCompany("COMPANY1", "2026-12-07", "2026-12-07", ["PPC", "GMB"], [], ["GMB"], "PPC");
+
+    expect(day.channelBreakdown?.PPC.firstTimeCalls).toBe(4);
+    expect(day.channelBreakdown?.PPC.opportunities).toBe(2);
+    expect(day.channelBreakdown?.GMB.opportunities).toBe(1);
+  });
+});
+
 describe("pullCallsForCompany — signedRealCandidates (LSA true-sign-date correction)", () => {
   beforeEach(() => {
     process.env.CALLRAIL_API_KEY = "test-key";

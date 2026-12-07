@@ -301,6 +301,8 @@ export async function syncCallrailForClient(
           {
             totalCalls: cb.totalCalls,
             firstTimeCalls: cb.firstTimeCalls,
+            // First-time calls tagged Opportunity — see OPPORTUNITY_TAG.
+            opportunities: cb.opportunities,
             tagCategoryBreakdown: cb.tagCategoryBreakdown,
             // PMax-only call_view reconciliation (see CallrailChannelBucket
             // in callrail.ts) — undefined for every other channel, which
