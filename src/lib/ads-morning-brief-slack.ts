@@ -24,6 +24,17 @@ function day(iso: string): string {
   });
 }
 
+// The morning the brief is for: the day after the last complete day it covers.
+function nextDay(iso: string): string {
+  const t = new Date(`${iso}T12:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + 1);
+  return t.toISOString().slice(0, 10);
+}
+
+function shortDay(iso: string): string {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+}
+
 // Slack mrkdwn treats & < > as control characters in text.
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -34,12 +45,14 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
   const quiet = b.accounts.length - active.length;
 
   const blocks: unknown[] = [
-    { type: "header", text: { type: "plain_text", text: `Google Ads · ${day(b.through)}` } },
+    // Titled by the morning it's sent (Mon), with the day it reports named
+    // (Sun) — "Sun, Dec 6" in the title read as a day-old post.
+    { type: "header", text: { type: "plain_text", text: `Google Ads morning brief · ${day(nextDay(b.through))}` } },
     {
       type: "section",
       fields: [
-        { type: "mrkdwn", text: `*Spent yesterday*\n${usd(b.totals.spendYesterday)}` },
-        { type: "mrkdwn", text: `*Last 7 days*\n${usd(b.totals.spend7)}` },
+        { type: "mrkdwn", text: `*Spent ${day(b.through)}*\n${usd(b.totals.spendYesterday)}` },
+        { type: "mrkdwn", text: `*Last 7 days (${shortDay(b.windowFrom)} – ${shortDay(b.through)})*\n${usd(b.totals.spend7)}` },
         { type: "mrkdwn", text: `*First-time calls*\n${b.totals.calls7}` },
         {
           type: "mrkdwn",
@@ -80,6 +93,6 @@ export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; b
     ],
   });
 
-  const summary = `${usd(b.totals.spendYesterday)} yesterday, ${usd(b.totals.spend7)} in 7 days · ${active.length} account${active.length === 1 ? "" : "s"} flagged`;
-  return { text: `Google Ads · ${day(b.through)} — ${summary}`, blocks };
+  const summary = `${usd(b.totals.spendYesterday)} on ${day(b.through)}, ${usd(b.totals.spend7)} in 7 days · ${active.length} account${active.length === 1 ? "" : "s"} flagged`;
+  return { text: `Google Ads morning brief · ${day(nextDay(b.through))} — ${summary}`, blocks };
 }

@@ -36,9 +36,10 @@ describe("briefToSlack", () => {
   const json = JSON.stringify(briefToSlack(b, "https://gmb-automation.vercel.app/"));
 
   it("groups by what to do, one short line per account, quiet ones only counted", () => {
-    expect(json).toContain("Google Ads · Wed, Dec 2");
-    expect(json).toContain("*Spent yesterday*\\n$580");
-    expect(json).toContain("*Last 7 days*\\n$4,000");
+    // Titled by the morning it's sent; the day it reports is named.
+    expect(json).toContain("Google Ads morning brief · Thu, Dec 3");
+    expect(json).toContain("*Spent Wed, Dec 2*\\n$580");
+    expect(json).toContain("*Last 7 days (Nov 26 – Dec 2)*\\n$4,000");
     expect(json).toContain("*First-time calls*\\n18");
     expect(json).toContain("*Opportunities · signed*\\n4 · 2 ($1,000 per opportunity)");
     expect(json).toContain("*Add as negatives*");
