@@ -209,6 +209,13 @@ classification. A non-match falls back to tracker-name classification.
   `ppc_callrail_daily.tag_category_breakdown` and read by `queries-callrail-opportunities.ts`.
   Rows synced before the count existed lack the key and read as "not counted", never 0.
   Label raw counts "first-time calls"; cost judgments use opportunities (and signed).
+- **Cost per case by campaign** (rules `src/lib/ads-cost-per-case.ts`, shown under each
+  campaign on Overview when one account is selected, weekly Slack cron `ads-cost-per-case`):
+  read live from CallRail, whose `campaign` field holds the Google Ads campaign **name on some
+  accounts and its id on others** — match both. A signed case is credited to the caller's
+  *first* call (by phone; Signed usually lands on a later callback). Only calls on one of the
+  account's campaigns or its PPC trackers count — never LSA, GMB or organic — and
+  `LOCAL_SERVICES` campaign spend is excluded.
 - **Reconciliation** (`/ads/reconciliation`, rules in `src/lib/ads-reconciliation-auto.ts`):
   automatic for every account — Google's counted conversions sorted by each action's
   type/category (and, for CallRail uploads, name) into calls / signed / forms / taps, against

@@ -29,7 +29,16 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
         })
         .from(ppcAdsDaily)
         .innerJoin(ppcCampaigns, eq(ppcAdsDaily.campaignId, ppcCampaigns.id))
-        .where(and(eq(ppcAdsDaily.ppcClientId, c.id), gte(ppcAdsDaily.date, from), lte(ppcAdsDaily.date, to)))
+        .where(
+          and(
+            eq(ppcAdsDaily.ppcClientId, c.id),
+            gte(ppcAdsDaily.date, from),
+            lte(ppcAdsDaily.date, to),
+            // LSA spend is never ads spend here (LSA campaigns can sit in the
+            // same Google Ads account as LSA moves into it).
+            sql`coalesce(${ppcCampaigns.advertisingChannelType}, '') <> 'LOCAL_SERVICES'`,
+          ),
+        )
         .groupBy(ppcCampaigns.id, ppcCampaigns.googleAdsCampaignId, ppcCampaigns.name, ppcCampaigns.advertisingChannelType),
       db
         .select({ tag: ppcCallrailTagCategories.callrailTagName })

@@ -53,11 +53,12 @@ export function costPerCaseToSlack(
     if (!rows.length) continue;
     const lines = rows.slice(0, MAX_LINES).map(({ r, f }) => {
       flaggedIds.add(r.id);
-      const acct = `<${base}/ads/cost-per-case?account=${r.id}|${esc(r.name)}>`;
+      // The account's Overview over the same 90 days: each campaign shows its cases.
+      const acct = `<${base}/ads/overview?account=${r.id}&status=all&from=${from}&to=${to}|${esc(r.name)}>`;
       return `• ${acct}${f.campaign ? ` — ${esc(f.campaign)}` : ""}  ${esc(f.text)}`;
     });
     for (const { r } of rows.slice(MAX_LINES)) flaggedIds.add(r.id);
-    if (rows.length > MAX_LINES) lines.push(`…${rows.length - MAX_LINES} more on the page`);
+    if (rows.length > MAX_LINES) lines.push(`…and ${rows.length - MAX_LINES} more`);
     blocks.push({ type: "divider" }, { type: "section", text: { type: "mrkdwn", text: clip(`*${g.title}*\n${lines.join("\n")}`) } });
   }
 
@@ -73,7 +74,7 @@ export function costPerCaseToSlack(
     elements: [
       {
         type: "mrkdwn",
-        text: `${flaggedIds.size} of ${ok.length} accounts flagged · cases tied to campaigns by the campaign CallRail recorded on the call · <${base}/ads/cost-per-case|Open cost per case> · read-only`,
+        text: `${flaggedIds.size} of ${ok.length} accounts flagged · a case counts toward the campaign the caller first called from (per CallRail) · LSA, GMB and organic excluded · account names open their campaigns · read-only`,
       },
     ],
   });

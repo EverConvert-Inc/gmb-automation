@@ -40,6 +40,7 @@ export type CallForCase = {
 export const FIRST_TOUCH_LOOKBACK_DAYS = 90;
 
 export type CampaignCases = {
+  ids: string[]; // Google Ads campaign ids under this name
   name: string;
   type: string | null;
   cost: number;
@@ -94,10 +95,13 @@ export function costPerCase(
     let cur = byName.get(key);
     if (cur) cur.cost += c.cost; // same name twice (e.g. a recreated campaign)
     else {
-      cur = { name: c.name, type: c.type, cost: c.cost, firstTimeCalls: 0, opportunities: 0, signed: 0, costPerOpportunity: null, costPerCase: null };
+      cur = { ids: [], name: c.name, type: c.type, cost: c.cost, firstTimeCalls: 0, opportunities: 0, signed: 0, costPerOpportunity: null, costPerCase: null };
       byName.set(key, cur);
     }
-    if (c.id) byId.set(c.id.trim(), cur);
+    if (c.id) {
+      byId.set(c.id.trim(), cur);
+      cur.ids.push(c.id.trim());
+    }
   }
 
   // Where a call came from: one of this account's campaigns, its PPC trackers

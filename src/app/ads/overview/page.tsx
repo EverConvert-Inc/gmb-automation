@@ -180,6 +180,7 @@ export default async function GoogleAdsOverviewPage({
             campaigns={data.campaigns}
             total={data.campaignTotal}
             range={{ from, to }}
+            casesFor={clientId}
           />
         </CardContent>
       </Card>

@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
+import type { AccountCases } from "@/lib/ads-cost-per-case";
 import { fetchJson } from "@/lib/fetch-json";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -184,18 +185,55 @@ type Breakdown =
   | { state: "done"; kind: "search"; adGroups: AdGroupBreakdownRow[] }
   | { state: "done"; kind: "pmax"; assetGroups: AssetGroupRow[]; assetsError: string | null };
 
+type Cases = { state: "loading" } | { state: "error"; error: string } | { state: "done"; r: AccountCases };
+
+// "3 opportunities · 1 signed · $2,400 per case" under a campaign's name —
+// the cases CallRail credited to it in the range (ads-cost-per-case.ts).
+function CaseLine({ c, cases }: { c: CampaignRow; cases: Cases | null }) {
+  if (!cases || c.type === "LOCAL_SERVICES") return null;
+  if (cases.state === "loading") return <div className="pl-5 text-xs text-muted-foreground/70">Reading CallRail…</div>;
+  if (cases.state === "error") return null;
+  const row = cases.r.campaigns.find((x) => x.ids.includes(c.googleAdsCampaignId)) ?? cases.r.campaigns.find((x) => x.name === c.name);
+  const finding = cases.r.findings.find((f) => f.campaign === (row?.name ?? c.name));
+  const opps = row?.opportunities ?? 0;
+  const signed = row?.signed ?? 0;
+  return (
+    <div className={cn("pl-5 text-xs", finding ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={finding?.text}>
+      {opps} opportunit{opps === 1 ? "y" : "ies"} · {signed} signed
+      {row?.costPerCase != null && ` · ${money0(row.costPerCase)} per case`}
+      {finding && ` · ${finding.kind === "no_case" ? "no case yet" : "2× the account's cost per case"}`}
+    </div>
+  );
+}
+
 export function GoogleAdsCampaignTable({
   campaigns,
   total,
   range,
+  casesFor = null,
 }: {
   campaigns: CampaignRow[];
   total: number;
   range: { from: string; to: string };
+  // One account selected: also show each campaign's opportunities and signed
+  // cases (read live from CallRail). Null for the all-accounts view.
+  casesFor?: string | null;
 }) {
   const [openCampaigns, setOpenCampaigns] = useState<Set<string>>(new Set());
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
   const [breakdowns, setBreakdowns] = useState<Record<string, Breakdown>>({});
+  const [cases, setCases] = useState<Cases | null>(casesFor ? { state: "loading" } : null);
+
+  useEffect(() => {
+    if (!casesFor) return;
+    let cancelled = false;
+    fetchJson<AccountCases>(`/api/ads/cost-per-case?clientId=${casesFor}&from=${range.from}&to=${range.to}`)
+      .then((r) => !cancelled && setCases({ state: "done", r }))
+      .catch((e) => !cancelled && setCases({ state: "error", error: e instanceof Error ? e.message : String(e) }));
+    return () => {
+      cancelled = true;
+    };
+  }, [casesFor, range.from, range.to]);
 
   async function toggleCampaign(c: CampaignRow) {
     const willOpen = !openCampaigns.has(c.campaignId);
@@ -278,6 +316,7 @@ export function GoogleAdsCampaignTable({
                       />
                       <span className="font-medium">{c.name}</span>
                     </span>
+                    <CaseLine c={c} cases={cases} />
                   </td>
                   <td className={TD}>
                     <StatusBadge status={c.status} />
@@ -395,6 +434,10 @@ export function GoogleAdsCampaignTable({
       </table>
       <p className="px-4 py-2 text-xs text-muted-foreground">
         {campaigns.length} of {total} campaigns · click a row to expand ad groups and ads (asset groups and assets for Performance Max)
+        {casesFor
+          ? " · opportunities and signed cases are the ones CallRail credited to each campaign (a case counts where the caller first called from)"
+          : " · pick one account to see each campaign's opportunities and signed cases"}
+        {cases?.state === "error" && ` · cases couldn't be read: ${cases.error}`}
       </p>
     </div>
   );

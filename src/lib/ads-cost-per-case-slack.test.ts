@@ -39,7 +39,9 @@ describe("costPerCaseToSlack", () => {
     expect(m.flagged).toBe(1);
     expect(json).toContain("Cost per case · Sep 8 – Dec 6");
     expect(json).toContain("*Campaigns spending with no case*");
-    expect(json).toContain("<https://app.test/ads/cost-per-case?account=w|The Weinstein Firm> — PM GA Zip Map 11.23  $4,200 in 90 days, no signed case");
+    expect(json).toContain(
+      "<https://app.test/ads/overview?account=w&status=all&from=2026-09-08&to=2026-12-06|The Weinstein Firm> — PM GA Zip Map 11.23  $4,200 in 90 days, no signed case",
+    );
     expect(json).toContain("1 signed case had no campaign on the CallRail call");
     expect(json).not.toContain("Quiet &amp; Co");
     expect(json).not.toContain("Couldn't read"); // no CallRail isn't a failure
