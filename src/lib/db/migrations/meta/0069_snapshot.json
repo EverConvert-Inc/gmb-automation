@@ -1,5 +1,5 @@
 {
-  "id": "30ee4bc2-04e5-4fbf-b6e6-2f5d4a135572",
+  "id": "5ca8a203-aeb4-4f12-bfb7-4aed3c3fd129",
   "prevId": "fa4ace21-badc-4d5a-971c-0f96ab2a0e34",
   "version": "7",
   "dialect": "postgresql",
@@ -268,6 +268,12 @@
         },
         "cost_from": {
           "name": "cost_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cost_to": {
+          "name": "cost_to",
           "type": "date",
           "primaryKey": false,
           "notNull": false

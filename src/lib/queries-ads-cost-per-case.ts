@@ -29,11 +29,17 @@ export type Client = {
 // Google's own call records for the account — best-effort, exactly as the
 // CallRail sync treats them: on failure every unmatched call keeps its
 // tracker-name reading (the GMB side stays organic, never overclaimed).
+export async function refreshTokenFor(c: Client): Promise<string | null> {
+  if (!c.oauthTokenId) return null;
+  const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, c.oauthTokenId) });
+  return cred ? decryptString(cred.refreshTokenEncrypted) : null;
+}
+
 async function callViewFor(c: Client): Promise<CallViewRow[]> {
   if (!c.customerId || !c.oauthTokenId) return [];
   try {
-    const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, c.oauthTokenId) });
-    return cred ? await pullCallViewRows(decryptString(cred.refreshTokenEncrypted), c.customerId) : [];
+    const token = await refreshTokenFor(c);
+    return token ? await pullCallViewRows(token, c.customerId) : [];
   } catch (e) {
     console.error(`[cost-per-case] call_view pull failed for ${c.name} (${c.id}), continuing without it:`, e);
     return [];

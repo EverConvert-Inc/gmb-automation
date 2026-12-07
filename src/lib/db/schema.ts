@@ -2392,6 +2392,7 @@ export const adsSignedCases = pgTable(
     // started; costFrom is the first day counted.
     cost: numeric("cost", { precision: 14, scale: 2 }),
     costFrom: date("cost_from"),
+    costTo: date("cost_to"), // last day counted; null = read live from Google Ads through the alert
     slackSentAt: timestamp("slack_sent_at", { withTimezone: true }),
     detectedAt: timestamp("detected_at", { withTimezone: true }).notNull().defaultNow(),
   },

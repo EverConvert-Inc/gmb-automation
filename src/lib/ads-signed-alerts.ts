@@ -17,6 +17,8 @@ export type SignedAlert = {
   firstTouch: { at: string; source: string; form: boolean };
   cost: number;
   costFrom: string; // first day counted
+  costTo: string | null; // last day counted; null = live from Google Ads, through the moment of the alert
+  costStale?: boolean; // Google Ads couldn't be read live: stored spend, which stops at yesterday
   since: "previous_case" | "tracking_start" | "same_day"; // same_day: its last case was found today too
   nth: number; // this campaign's (or account's) nth case since tracking started
   trackingStart: string;
@@ -44,12 +46,13 @@ export function signedAlertToSlack(a: SignedAlert, appUrl: string): { text: stri
   const account = a.accounts.join(" / ");
   const link = `${appUrl}/ads/overview?account=${a.clientId}&status=all`;
   const what = a.campaign ? "this campaign" : "the account";
+  const range = `${day(a.costFrom)} – ${a.costTo ? day(a.costTo) : "now"}${a.costStale ? ", today's spend not in yet" : ""}`;
   const costLine =
     a.since === "same_day"
       ? `*$0* — ${what === "this campaign" ? "its" : "the account's"} last signed case was also today, and today's spend went to that one`
       : a.since === "previous_case"
-        ? `*${usd(a.cost)}* — what ${what} spent since its last signed case (from ${day(a.costFrom)})`
-        : `*${usd(a.cost)}* — what ${what} spent since ${day(a.costFrom)}, when tracking started`;
+        ? `*${usd(a.cost)}* — what ${what} spent since its last signed case (${range})`
+        : `*${usd(a.cost)}* — what ${what} spent since tracking started (${range})`;
   const touch = `${a.firstTouch.form ? "Form" : "Call"} on ${esc(a.firstTouch.source || "unknown source")} · ${day(a.firstTouch.at.slice(0, 10))}`;
   const lines = [
     `*Signed case · <${link}|${esc(account)}>*`,

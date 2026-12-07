@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS "ads_signed_cases" (
 	"signed_call_at" timestamp with time zone,
 	"cost" numeric(14, 2),
 	"cost_from" date,
+	"cost_to" date,
 	"slack_sent_at" timestamp with time zone,
 	"detected_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "ads_signed_cases_unique" UNIQUE("ppc_client_id","person_key")

@@ -3,10 +3,11 @@ import { db } from "./db/client";
 import { adsSignedCases, ppcAdsDaily, ppcCallrailTagCategories, ppcCampaigns } from "./db/schema";
 import { pullCallCampaigns, pullFormCampaigns } from "./callrail";
 import { isSignedCall, personKey, type SignedCase } from "./ads-cost-per-case";
-import { clients, forClient, type Client } from "./queries-ads-cost-per-case";
+import { clients, forClient, refreshTokenFor, type Client } from "./queries-ads-cost-per-case";
+import { pullDailyMetrics } from "./google-ads";
 import { costWindowStart, signedAlertToSlack, type SignedAlert } from "./ads-signed-alerts";
 import { addDays } from "./ads-account-health";
-import { toIsoDateEastern, todayIsoEastern } from "./date-utils";
+import { toIsoDateEastern, todayIsoEastern, yesterdayIsoEastern } from "./date-utils";
 import { stringifyError } from "./leads/sync";
 
 // Hourly job behind the signed-case Slack alert (ads-signed-alerts.ts).
@@ -41,9 +42,29 @@ async function signedTagsFor(clientId: string): Promise<string[]> {
   return tags.length ? tags.map((t) => t.tag) : ["Signed"];
 }
 
-// Spend from `from` through today: the campaign's (by Google ids) or, with
-// no campaign, the account's. LSA spend never counts.
-async function spendSince(clientId: string, from: string, to: string, campaignIds: string[] | null): Promise<number> {
+// What a case cost: spend from `from` until now, read live from Google Ads
+// (stored spend is synced once a day, for yesterday, so it would always miss
+// today). The campaign's, by Google ids, or with no campaign the account's;
+// LSA never counts. If Google Ads can't be read, stored spend through
+// yesterday, and the alert says so (costTo).
+async function caseCost(c: Client, from: string, today: string, campaignIds: string[] | null): Promise<{ cost: number; costTo: string | null; costStale?: boolean }> {
+  try {
+    const token = c.customerId ? await refreshTokenFor(c) : null;
+    if (token && c.customerId) {
+      const rows = await pullDailyMetrics(token, c.customerId, from, today);
+      const micros = rows
+        .filter((r) => (campaignIds ? campaignIds.includes(r.campaignId) : r.advertisingChannelType !== "LOCAL_SERVICES"))
+        .reduce((sum, r) => sum + r.costMicros, 0n);
+      return { cost: Number(micros) / 1_000_000, costTo: null };
+    }
+  } catch (e) {
+    console.error(`[signed-alerts] live spend failed for ${c.name}, using stored spend:`, e);
+  }
+  const to = yesterdayIsoEastern();
+  return { cost: from <= to ? await storedSpend(c.id, from, to, campaignIds) : 0, costTo: to, costStale: true };
+}
+
+async function storedSpend(clientId: string, from: string, to: string, campaignIds: string[] | null): Promise<number> {
   const [row] = await db
     .select({ cost: sql<string>`coalesce(sum(${ppcAdsDaily.costMicros}), 0)` })
     .from(ppcAdsDaily)
@@ -109,7 +130,7 @@ async function runClient(c: Client & { companyId: string }, group: Client[], tod
     const sameBucket = adsRows.filter((r) => (ids ? overlaps(r.campaignIds, ids) : !r.campaignIds?.length));
     const prev = sameBucket.sort((a, b) => b.detectedAt.getTime() - a.detectedAt.getTime())[0];
     const window = costWindowStart(prev ? toIsoDateEastern(prev.detectedAt) : null, trackingStart, today);
-    const cost = window.since === "same_day" ? 0 : await spendSince(c.id, window.from, today, ids);
+    const { cost, costTo, costStale } = window.since === "same_day" ? { cost: 0, costTo: null, costStale: false } : await caseCost(c, window.from, today, ids);
 
     // Accounts sharing this CallRail company: a case with no campaign on the
     // call shows up for each of them — announce it once, naming them all.
@@ -132,6 +153,8 @@ async function runClient(c: Client & { companyId: string }, group: Client[], tod
       firstTouch: k.firstTouch,
       cost,
       costFrom: window.from,
+      costTo,
+      costStale,
       since: window.since,
       nth: sameBucket.length + 1,
       trackingStart,
@@ -155,6 +178,7 @@ async function runClient(c: Client & { companyId: string }, group: Client[], tod
         signedCallAt: new Date(k.signedAt),
         cost: cost.toFixed(2),
         costFrom: window.from,
+        costTo,
       })
       .onConflictDoNothing()
       .returning({ id: adsSignedCases.id });
@@ -186,6 +210,8 @@ function rowToMessage(
       firstTouch: { at: r.firstTouchAt?.toISOString() ?? "", source: r.firstTouchSource ?? "", form: !!r.firstTouchForm },
       cost: Number(r.cost ?? 0),
       costFrom: r.costFrom ?? trackingStart,
+      costTo: r.costTo ?? toIsoDateEastern(r.detectedAt),
+      costStale: !!r.costTo,
       since: r.costFrom && r.costFrom > trackingStart ? "previous_case" : "tracking_start",
       nth: bucket.length,
       trackingStart,
@@ -217,3 +243,51 @@ export async function runSignedAlerts(opts: { dry: boolean; post: Post; appUrl: 
   return out;
 }
 
+
+// Preview: what the alert would have said for each account's most recent
+// signed case from ads in the last 90 days, as if tracking had started 90
+// days ago (its campaign's previous case in that window sets the cost
+// window). Reads only — nothing is stored or posted.
+export async function previewSignedAlerts(appUrl: string): Promise<Array<{ account: string; signedAt: string; message: { text: string; blocks: unknown[] } }>> {
+  const today = todayIsoEastern();
+  const start = addDays(today, -89);
+  const queue = (await clients()).filter((c): c is Client & { companyId: string } => !!c.companyId);
+  const out: Array<{ account: string; signedAt: string; message: { text: string; blocks: unknown[] } }> = [];
+  const worker = async () => {
+    for (let c = queue.shift(); c; c = queue.shift()) {
+      const full = await forClient(c, start, today);
+      if (!full.ok) continue;
+      const ads = full.result.cases.filter((k) => k.fromAds).sort((a, b) => a.signedAt.localeCompare(b.signedAt));
+      const last = ads.at(-1);
+      if (!last) continue;
+      const ids = last.campaign?.ids.length ? last.campaign.ids : null;
+      const bucket = ads.filter((k) => (ids ? !!k.campaign && k.campaign.ids.some((x) => ids.includes(x)) : !k.campaign));
+      const prev = bucket.at(-2);
+      const lastDay = last.signedAt.slice(0, 10);
+      const window = costWindowStart(prev ? prev.signedAt.slice(0, 10) : null, start, lastDay);
+      const spend = window.since === "same_day" ? { cost: 0, costTo: lastDay } : await caseCost(c, window.from, lastDay, ids);
+      out.push({
+        account: c.name,
+        signedAt: last.signedAt,
+        message: signedAlertToSlack(
+          {
+            clientId: c.id,
+            accounts: [c.name],
+            campaign: last.campaign?.name ?? null,
+            firstTouch: last.firstTouch,
+            cost: spend.cost,
+            costFrom: window.from,
+            costTo: lastDay,
+            costStale: spend.costStale,
+            since: window.since,
+            nth: bucket.length,
+            trackingStart: start,
+          },
+          appUrl,
+        ),
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: 3 }, worker));
+  return out.sort((a, b) => b.signedAt.localeCompare(a.signedAt));
+}

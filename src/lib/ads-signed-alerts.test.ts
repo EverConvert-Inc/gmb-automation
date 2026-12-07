@@ -22,6 +22,7 @@ describe("signedAlertToSlack", () => {
     firstTouch: { at: "2026-12-02T10:00:00-05:00", source: "PPC - Watkinsville Extension", form: false },
     cost: 1240.4,
     costFrom: "2026-12-11",
+    costTo: null,
     since: "previous_case",
     nth: 2,
     trackingStart: "2026-12-07",
@@ -31,9 +32,13 @@ describe("signedAlertToSlack", () => {
     expect(m.text).toBe("Signed case · The Weinstein Firm · Watkinsville Map 11.23 · $1,240");
     const body = JSON.stringify(m.blocks);
     expect(body).toContain("<https://app.test/ads/overview?account=c1&status=all|The Weinstein Firm>");
-    expect(body).toContain("*$1,240* — what this campaign spent since its last signed case (from Dec 11)");
+    expect(body).toContain("*$1,240* — what this campaign spent since its last signed case (Dec 11 – now)");
     expect(body).toContain("Call on PPC - Watkinsville Extension · Dec 2");
     expect(body).toContain("2nd signed case from this campaign since Dec 7");
+  });
+  it("spend read from storage when Google Ads can't be reached says where it stops", () => {
+    const body = JSON.stringify(signedAlertToSlack({ ...base, costTo: "2026-12-19", costStale: true }, "https://app.test").blocks);
+    expect(body).toContain("(Dec 11 – Dec 19, today's spend not in yet)");
   });
   it("first case since tracking, no campaign on the call, a form", () => {
     const m = signedAlertToSlack(
@@ -42,7 +47,7 @@ describe("signedAlertToSlack", () => {
     );
     const body = JSON.stringify(m.blocks);
     expect(body).toContain("not on the call");
-    expect(body).toContain("what the account spent since Dec 7, when tracking started");
+    expect(body).toContain("what the account spent since tracking started (Dec 7 – now)");
     expect(body).toContain("Form on Google Ads");
     expect(body).toContain("1st signed case from ads with no campaign on the call");
   });
