@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { costPerCase } from "./ads-cost-per-case";
 
-const opts = { signedTags: ["Signed"], opportunityTag: "Opportunity" };
-const call = (campaign: string | null, tags: string[], firstCall = true) => ({ campaign, firstCall, tags });
+const opts = { signedTags: ["Signed"], opportunityTag: "Opportunity", ppcTrackers: ["PPC", "Ads", "GMB"], gmbTrackers: ["GMB"] };
+const call = (campaign: string | null, tags: string[], firstCall = true, source = "PPC - Landing Page") => ({
+  campaign,
+  source,
+  firstCall,
+  tags,
+});
 
 describe("costPerCase", () => {
   // Shaped on Weinstein, Sep–Dec 2026: CallRail's campaign field carries the
@@ -14,23 +19,32 @@ describe("costPerCase", () => {
     { name: "Tiny test", type: "SEARCH", cost: 120 },
   ];
   const calls = [
-    call("Watkinsville Map 11.23", ["Opportunity", "MVA", "Signed"]),
+    call("Watkinsville Map 11.23", ["Opportunity", "MVA", "Signed"], true, "PPC - Watkinsville Extension"),
     call("watkinsville map 11.23 ", ["Signed", "Opportunity"]), // case and spacing differ
     call("Low Income Zip Codes South Carolina - Sponsored Maps - Leads - 10.7.26", ["Opportunity", "Signed"]),
     call("PM GA Zip Map 11.23", ["Opportunity", "No Case"]),
     call("PM GA Zip Map 11.23", ["Wrong Number"]),
-    call(null, ["Opportunity", "Signed"]), // no campaign on the call
+    call(null, ["Opportunity", "Signed"]), // PPC tracker, no campaign on the call
     call("Lawrenceville Search", ["Signed"]), // another account on the same CallRail company
     call("PM GA Zip Map 11.23", ["Opportunity"], false), // repeat call isn't an opportunity
+    // Not ads calls: LSA, GMB and organic signed cases in the same company.
+    call(null, ["Opportunity", "Signed"], true, "LSA 9593 Roswell"),
+    call(null, ["Opportunity", "Signed"], true, "GMB - Roswell - Atlanta"),
+    call(null, ["Signed"], true, "Main Number Forward To"),
   ];
   const r = costPerCase(campaigns, calls, opts);
 
-  it("ties cases to campaigns by name, keeps unplaced ones in the account total, drops other accounts'", () => {
+  it("ties cases to campaigns by name; keeps PPC-tracker calls without a campaign; drops other accounts', LSA, GMB and organic", () => {
     expect(r.campaigns.find((c) => c.name === "Watkinsville Map 11.23")).toMatchObject({ signed: 2, opportunities: 2, costPerCase: 900 });
-    expect(r.signed).toBe(4); // 2 + 1 + 1 unplaced, not the Lawrenceville one
+    expect(r.signed).toBe(4); // 2 + 1 + 1 unplaced PPC
     expect(r.signedUnplaced).toBe(1);
     expect(r.opportunities).toBe(5);
     expect(r.costPerCase).toBe(9120 / 4);
+  });
+
+  it("a GMB-tracker call credited to one of the account's campaigns (PMax via the profile) counts", () => {
+    const x = costPerCase([{ name: "PM Maps All", type: "PERFORMANCE_MAX", cost: 2000 }], [call("PM Maps All", ["Signed"], true, "GMB - Atlanta")], opts);
+    expect(x.signed).toBe(1);
   });
 
   it("flags a campaign that spent 1.5x the account's cost per case with no case, ignores small spend", () => {

@@ -973,6 +973,7 @@ export async function pullFormSubmissionCount(
 
 export type CampaignCall = {
   campaign: string | null; // the Google Ads campaign CallRail credited the call to
+  source: string; // tracking source name ("PPC - Landing Page", "GMB - Atlanta", "LSA …")
   firstCall: boolean;
   tags: string[];
 };
@@ -993,16 +994,23 @@ export async function pullCallCampaigns(companyId: string, fromDate: string, toD
     url.searchParams.set("per_page", "250");
     url.searchParams.set("start_date", fromDate);
     url.searchParams.set("end_date", toDate);
-    url.searchParams.set("fields", "tags,first_call,campaign");
+    url.searchParams.set("fields", "tags,first_call,campaign,source_name,formatted_tracking_source");
     const res = await fetch(url.toString(), { headers: authHeaders() });
     if (!res.ok) throw new Error(`CallRail calls fetch failed: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as {
-      calls?: Array<{ tags?: CallRailCall["tags"]; first_call?: boolean | null; campaign?: string | null }>;
+      calls?: Array<{
+        tags?: CallRailCall["tags"];
+        first_call?: boolean | null;
+        campaign?: string | null;
+        source_name?: string | null;
+        formatted_tracking_source?: string | null;
+      }>;
       total_pages?: number;
     };
     for (const c of body.calls ?? []) {
       out.push({
         campaign: c.campaign?.trim() || null,
+        source: (c.source_name ?? c.formatted_tracking_source ?? "").trim(),
         firstCall: c.first_call === true,
         tags: (c.tags ?? []).map((t) => (typeof t === "string" ? t : t.name)),
       });

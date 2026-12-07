@@ -3,7 +3,8 @@ import { costPerCaseToSlack } from "./ads-cost-per-case-slack";
 import { costPerCase } from "./ads-cost-per-case";
 import type { CostPerCaseRow } from "./queries-ads-cost-per-case";
 
-const opts = { signedTags: ["Signed"], opportunityTag: "Opportunity" };
+const opts = { signedTags: ["Signed"], opportunityTag: "Opportunity", ppcTrackers: ["PPC"], gmbTrackers: ["GMB"] };
+const src = "PPC - Landing Page";
 
 describe("costPerCaseToSlack", () => {
   const weinstein: CostPerCaseRow = {
@@ -16,9 +17,9 @@ describe("costPerCaseToSlack", () => {
         { name: "PM GA Zip Map 11.23", type: "PERFORMANCE_MAX", cost: 4200 },
       ],
       [
-        { campaign: "Watkinsville Map 11.23", firstCall: true, tags: ["Opportunity", "Signed"] },
-        { campaign: "Watkinsville Map 11.23", firstCall: true, tags: ["Signed"] },
-        { campaign: null, firstCall: true, tags: ["Signed"] },
+        { campaign: "Watkinsville Map 11.23", source: src, firstCall: true, tags: ["Opportunity", "Signed"] },
+        { campaign: "Watkinsville Map 11.23", source: src, firstCall: true, tags: ["Signed"] },
+        { campaign: null, source: src, firstCall: true, tags: ["Signed"] },
       ],
       opts,
     ),
@@ -27,7 +28,7 @@ describe("costPerCaseToSlack", () => {
     id: "q",
     name: "Quiet & Co",
     ok: true,
-    result: costPerCase([{ name: "A", type: null, cost: 1000 }], [{ campaign: "A", firstCall: true, tags: ["Signed"] }], opts),
+    result: costPerCase([{ name: "A", type: null, cost: 1000 }], [{ campaign: "A", source: src, firstCall: true, tags: ["Signed"] }], opts),
   };
   const noCallrail: CostPerCaseRow = { id: "n", name: "No CR", ok: false, error: "No CallRail linked." };
 

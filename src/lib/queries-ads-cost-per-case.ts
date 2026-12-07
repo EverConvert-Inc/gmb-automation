@@ -13,7 +13,7 @@ export type CostPerCaseRow =
   | { id: string; name: string; ok: true; result: AccountCases }
   | { id: string; name: string; ok: false; error: string };
 
-type Client = { id: string; name: string; companyId: string | null };
+type Client = { id: string; name: string; companyId: string | null; trackerFilters: string[]; gmbFilters: string[] };
 
 async function forClient(c: Client, from: string, to: string): Promise<CostPerCaseRow> {
   if (!c.companyId) return { id: c.id, name: c.name, ok: false, error: "No CallRail linked." };
@@ -38,7 +38,13 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
     const result = costPerCase(
       spend.map((s) => ({ name: s.name, type: s.type, cost: Number(s.cost ?? 0) / 1_000_000 })),
       calls,
-      { signedTags: tags.length ? tags.map((t) => t.tag) : ["Signed"], opportunityTag: OPPORTUNITY_TAG },
+      {
+        signedTags: tags.length ? tags.map((t) => t.tag) : ["Signed"],
+        opportunityTag: OPPORTUNITY_TAG,
+        // The same tracker filters the CallRail sync scopes this client's PPC calls by.
+        ppcTrackers: c.trackerFilters,
+        gmbTrackers: c.gmbFilters,
+      },
     );
     return { id: c.id, name: c.name, ok: true, result };
   } catch (e) {
@@ -48,7 +54,13 @@ async function forClient(c: Client, from: string, to: string): Promise<CostPerCa
 
 async function clients(id?: string): Promise<Client[]> {
   return db
-    .select({ id: ppcClients.id, name: ppcClients.name, companyId: ppcClients.callrailCompanyId })
+    .select({
+      id: ppcClients.id,
+      name: ppcClients.name,
+      companyId: ppcClients.callrailCompanyId,
+      trackerFilters: ppcClients.signedCaseNameFilters,
+      gmbFilters: ppcClients.gmbCallrailNameFilters,
+    })
     .from(ppcClients)
     .where(
       and(

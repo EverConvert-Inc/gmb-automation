@@ -4,11 +4,13 @@
 //
 // How a case is tied to a campaign: CallRail stores the Google Ads campaign
 // name on the call (its Google Ads integration / utm tags). A call is credited
-// to the account's campaign with the same name. Calls with no campaign, or one
-// that isn't this account's (another account sharing the CallRail company, or
-// a since-renamed campaign), aren't credited to any campaign — signed ones
-// still count toward the account's cost per case, and the alert says how many
-// couldn't be placed.
+// to the account's campaign with the same name. A call credited to a campaign
+// that isn't this account's (another account sharing the CallRail company)
+// is left out. A call with no campaign counts toward the account only if it
+// came in on one of its PPC trackers (the client's tracker filters, GMB / LSA
+// trackers excluded) — the company's LSA, GMB and organic calls are never
+// ads cases (the first dry run counted them: Weinstein showed 57 signed when
+// 2 came through campaigns).
 //
 // Judged over 90 days (a campaign signs a case a month at best) and relative
 // to the account's own cost per case — never a fixed dollar target:
@@ -24,7 +26,7 @@ export const CPC_RULES = {
 };
 
 export type CampaignSpend = { name: string; type: string | null; cost: number };
-export type CallForCase = { campaign: string | null; firstCall: boolean; tags: string[] };
+export type CallForCase = { campaign: string | null; source: string; firstCall: boolean; tags: string[] };
 
 export type CampaignCases = {
   name: string;
@@ -61,10 +63,16 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 export function costPerCase(
   campaigns: CampaignSpend[],
   calls: CallForCase[],
-  opts: { signedTags: string[]; opportunityTag: string },
+  opts: { signedTags: string[]; opportunityTag: string; ppcTrackers: string[]; gmbTrackers: string[] },
 ): AccountCases {
   const signedTags = opts.signedTags.map(norm);
   const oppTag = norm(opts.opportunityTag);
+  const ppc = opts.ppcTrackers.map(norm).filter(Boolean);
+  const gmb = opts.gmbTrackers.map(norm).filter(Boolean);
+  const onPpcTracker = (source: string) => {
+    const s = norm(source);
+    return ppc.some((f) => s.includes(f)) && !gmb.some((f) => s.includes(f)) && !/\b(gmb|gbp|lsa)\b/.test(s);
+  };
   const byName = new Map<string, CampaignCases>();
   for (const c of campaigns) {
     const key = norm(c.name);
@@ -85,6 +93,7 @@ export function costPerCase(
       // the same CallRail company. Not ours; leave it out entirely.
       continue;
     }
+    if (!camp && !onPpcTracker(call.source)) continue; // LSA, GMB, organic: not an ads call
     if (opp) opportunities += 1;
     if (!camp) {
       if (signed) signedUnplaced += 1;
