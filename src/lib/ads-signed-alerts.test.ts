@@ -40,6 +40,11 @@ describe("signedAlertToSlack", () => {
     const body = JSON.stringify(signedAlertToSlack({ ...base, costTo: "2026-12-19", costStale: true }, "https://app.test").blocks);
     expect(body).toContain("(Dec 11 – Dec 19, today's spend not in yet)");
   });
+  it("no spend says so instead of reading as a free case", () => {
+    const noCampaign = JSON.stringify(signedAlertToSlack({ ...base, campaign: null, cost: 0 }, "https://app.test").blocks);
+    expect(noCampaign).toContain("*$0* — no spend in this client's linked Google Ads account (Dec 11 – now); check it's the right account");
+    expect(JSON.stringify(signedAlertToSlack({ ...base, cost: 0 }, "https://app.test").blocks)).toContain("*$0* — this campaign spent nothing (Dec 11 – now)");
+  });
   it("first case since tracking, no campaign on the call, a form", () => {
     const m = signedAlertToSlack(
       { ...base, campaign: null, since: "tracking_start", costFrom: "2026-12-07", nth: 1, firstTouch: { ...base.firstTouch, form: true, source: "Google Ads" } },

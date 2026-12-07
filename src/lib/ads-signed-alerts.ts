@@ -48,7 +48,11 @@ export function signedAlertToSlack(a: SignedAlert, appUrl: string): { text: stri
   const what = a.campaign ? "this campaign" : "the account";
   const range = `${day(a.costFrom)} – ${a.costTo ? day(a.costTo) : "now"}${a.costStale ? ", today's spend not in yet" : ""}`;
   const costLine =
-    a.since === "same_day"
+    a.since !== "same_day" && a.cost < 0.5
+      ? a.campaign
+        ? `*$0* — this campaign spent nothing (${range})`
+        : `*$0* — no spend in this client's linked Google Ads account (${range}); check it's the right account`
+      : a.since === "same_day"
       ? `*$0* — ${what === "this campaign" ? "its" : "the account's"} last signed case was also today, and today's spend went to that one`
       : a.since === "previous_case"
         ? `*${usd(a.cost)}* — what ${what} spent since its last signed case (${range})`
