@@ -971,6 +971,47 @@ export async function pullFormSubmissionCount(
   return typeof body.total_records === "number" ? body.total_records : 0;
 }
 
+export type CampaignCall = {
+  campaign: string | null; // the Google Ads campaign CallRail credited the call to
+  firstCall: boolean;
+  tags: string[];
+};
+
+// Every call in a company for [fromDate, toDate] with the campaign CallRail
+// credited it to — for cost per case by campaign (ads-cost-per-case.ts).
+// Read live, not stored: the stored daily rows are per client, never per
+// campaign. CallRail fills `campaign` from its Google Ads integration / utm
+// tags with the campaign's name (checked against Weinstein, Dec 2026: most
+// PPC calls and 3 of 4 signed PPC calls carried it).
+export async function pullCallCampaigns(companyId: string, fromDate: string, toDate: string): Promise<CampaignCall[]> {
+  const accountId = await resolveAccountId();
+  const out: CampaignCall[] = [];
+  for (let page = 1; ; page += 1) {
+    const url = new URL(`${BASE_URL}/v3/a/${accountId}/calls.json`);
+    url.searchParams.set("company_id", companyId);
+    url.searchParams.set("page", String(page));
+    url.searchParams.set("per_page", "250");
+    url.searchParams.set("start_date", fromDate);
+    url.searchParams.set("end_date", toDate);
+    url.searchParams.set("fields", "tags,first_call,campaign");
+    const res = await fetch(url.toString(), { headers: authHeaders() });
+    if (!res.ok) throw new Error(`CallRail calls fetch failed: ${res.status} ${await res.text()}`);
+    const body = (await res.json()) as {
+      calls?: Array<{ tags?: CallRailCall["tags"]; first_call?: boolean | null; campaign?: string | null }>;
+      total_pages?: number;
+    };
+    for (const c of body.calls ?? []) {
+      out.push({
+        campaign: c.campaign?.trim() || null,
+        firstCall: c.first_call === true,
+        tags: (c.tags ?? []).map((t) => (typeof t === "string" ? t : t.name)),
+      });
+    }
+    if (!body.total_pages || page >= body.total_pages) break;
+  }
+  return out;
+}
+
 type CallRailSmsThread = {
   tags?: Array<{ id: number; name: string } | string> | null;
 };
