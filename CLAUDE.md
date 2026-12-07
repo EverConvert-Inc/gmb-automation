@@ -219,8 +219,10 @@ classification. A non-match falls back to tracker-name classification.
   `call_view` with the sync's own matcher (`matchAdCalls`), so an ad call on a Business
   Profile number counts for its campaign; outbound calls are never a first touch and
   Facebook/Yelp numbers never count, as in the sync.
-- **Signed-case alert** (`src/lib/ads-signed-alerts.ts`, job `ads-signed-alerts-job.ts`, hourly cron
-  `ads-signed-alerts`): one Slack message per new signed case from ads — account, the campaign the
+- **Signed-case alert** (`src/lib/ads-signed-alerts.ts`, job `ads-signed-alerts-job.ts`): run for one
+  company by CallRail's call-modified webhook the moment a Signed tag lands (after the response, via
+  `after()`), and by the hourly cron `ads-signed-alerts` as the safety net (forms never fire the
+  webhook; a webhook can die silently). One Slack message per new signed case from ads — account, the campaign the
   person first came from, and its cost. It reports; it never judges. `ads_signed_cases` holds each
   person once per account. **Forward only**: an account's first run stores everyone already signed
   (180 days back) as `seed` and announces nothing; only calls/forms from the last 30 days are checked

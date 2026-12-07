@@ -10,7 +10,10 @@ import { addDays } from "./ads-account-health";
 import { toIsoDateEastern, todayIsoEastern } from "./date-utils";
 import { stringifyError } from "./leads/sync";
 
-// Hourly job behind the signed-case Slack alert (ads-signed-alerts.ts).
+// Job behind the signed-case Slack alert (ads-signed-alerts.ts). Runs for
+// one CallRail company the moment CallRail's webhook reports a Signed tag
+// (runSignedAlertsForCompany), and hourly for every company as the safety
+// net: form fills never fire the webhook, and a webhook can be missed.
 //
 // Per CallRail company (accounts sharing one are handled together): read the
 // last RECENT_DAYS of calls and forms (cheap) and look for signed people not
@@ -98,14 +101,15 @@ function messageFor(r: Row, c: Client, rows: Row[], trackingStart: string, appUr
   return signedAlertToSlack(alert, appUrl);
 }
 
-async function runCompany(company: Company, today: string, dry: boolean, post: Post, appUrl: string, out: SignedAlertsRun) {
+async function runCompany(company: Company, today: string, dry: boolean, post: Post, appUrl: string, out: SignedAlertsRun, recentFromOverride?: string) {
   const companyId = company[0].companyId;
   type State = { c: Client; rows: Row[]; trackingStart: string; fresh: string[]; cases: Map<string, SignedCase> };
   const states: State[] = [];
   let horizon: CallForCase[] | null = null;
   const horizonCalls = async () => (horizon ??= await pullAll(companyId, addDays(today, -HORIZON_DAYS), today));
   let recent: CallForCase[] | null = null;
-  const recentCalls = async () => (recent ??= await pullAll(companyId, addDays(today, -RECENT_DAYS), today));
+  const recentFrom = recentFromOverride && recentFromOverride < addDays(today, -RECENT_DAYS) ? recentFromOverride : addDays(today, -RECENT_DAYS);
+  const recentCalls = async () => (recent ??= await pullAll(companyId, recentFrom, today));
 
   for (const c of company) {
     try {
@@ -259,6 +263,22 @@ async function runCompany(company: Company, today: string, dry: boolean, post: P
       out.errors.push({ account: owner?.s.c.name ?? company[0].name, error: stringifyError(e) });
     }
   }
+}
+
+// From CallRail's webhook: one company, reaching back to the tagged call's
+// own date when it's older than RECENT_DAYS (no older than the case window).
+export async function runSignedAlertsForCompany(
+  companyId: string,
+  opts: { post: Post; appUrl: string; callDate?: string },
+): Promise<SignedAlertsRun> {
+  const today = todayIsoEastern();
+  const company = (await clients()).filter((c): c is Client & { companyId: string } => c.companyId === companyId);
+  const out: SignedAlertsRun = { checked: company.length, seeded: [], announced: [], notAds: 0, errors: [] };
+  if (!company.length) return out;
+  const oldest = addDays(today, -(WINDOW_DAYS - 1));
+  const from = opts.callDate ? (opts.callDate < oldest ? oldest : opts.callDate) : undefined;
+  await runCompany(company, today, false, opts.post, opts.appUrl, out, from);
+  return out;
 }
 
 export async function runSignedAlerts(opts: { dry: boolean; post: Post; appUrl: string }): Promise<SignedAlertsRun> {

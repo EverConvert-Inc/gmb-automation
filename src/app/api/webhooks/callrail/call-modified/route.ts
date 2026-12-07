@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { db } from "@/lib/db/client";
 import {
   callSignedEvents,
@@ -19,9 +19,13 @@ import {
 import { postCallrailWebhookUnconfiguredAlert } from "@/lib/alerts";
 import { recomputeLsaCallrailDay } from "@/lib/lsa-sync";
 import { syncCallrailForClient } from "@/lib/ppc-sync";
+import { runSignedAlertsForCompany } from "@/lib/ads-signed-alerts-job";
+import { postAdsSlack } from "@/lib/ads-slack";
 
 export const runtime = "nodejs";
-export const maxDuration = 15;
+// 300: the signed-case alert runs after the response (see after() below) and
+// can read months of CallRail calls; CallRail itself gets its 200 right away.
+export const maxDuration = 300;
 
 // Confirmed via a real webhook.site capture history: CallRail's Call
 // Modified webhook only ever delivers POST — no GET verification probe
@@ -115,12 +119,19 @@ export async function POST(req: Request) {
   // shared one CallRail company) so a tag change on a call can trigger a
   // recompute for every matched PPC client below, not just the first.
   const matchedPpcClientIds: string[] = [];
+  // Whether the call now carries one of a PPC client's Signed (real) tags,
+  // whatever number it came in on — the signed-case alert decides itself
+  // whether the person first came from ads (often a different call).
+  let signedForPpc = false;
+  const tagsLower = tags.map((t) => t.trim().toLowerCase());
   for (const client of ppcCandidates) {
     const tagCategories = (
       await db.query.ppcCallrailTagCategories.findMany({
         where: eq(ppcCallrailTagCategories.ppcClientId, client.id),
       })
     ).map((c) => ({ ...c, rollup: c.rollup as "real" | "junk" }));
+    const realTags = tagCategories.filter((c) => c.rollup === "real").map((c) => c.callrailTagName.trim().toLowerCase());
+    if ((realTags.length ? realTags : ["signed"]).some((t) => tagsLower.includes(t))) signedForPpc = true;
     if (resolveCallIsReal(trackerName, tags, client.signedCaseNameFilters, tagCategories)) {
       isReal = true;
       matchedPpcClientIds.push(client.id);
@@ -253,6 +264,24 @@ export async function POST(req: Request) {
         }
       }
     }
+  }
+
+  // Signed-case Slack alert, right away for this company (the hourly cron
+  // is the safety net). After the response, so CallRail never waits on it.
+  if (signedForPpc) {
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://gmb-automation.vercel.app";
+    after(async () => {
+      try {
+        const run = await runSignedAlertsForCompany(companyResourceId, {
+          appUrl,
+          callDate: body.start_time?.slice(0, 10),
+          post: async (m) => ({ sent: (await postAdsSlack({ text: m.text, blocks: m.blocks })).sent }),
+        });
+        console.log(`[callrail-webhook] call ${body.resource_id}: signed-case alert run`, JSON.stringify(run));
+      } catch (err) {
+        console.error(`[callrail-webhook] call ${body.resource_id}: signed-case alert run failed:`, err);
+      }
+    });
   }
 
   return NextResponse.json({ ok: true, recorded: isReal });
