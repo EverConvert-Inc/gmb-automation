@@ -1,18 +1,19 @@
 import type { MorningBrief } from "./queries-ads-morning-brief";
 import { BRIEF_SECTIONS } from "./ads-morning-brief";
 
-const EMOJI = { red: ":red_circle:", amber: ":large_orange_circle:", green: ":large_green_circle:", muted: ":white_circle:" };
-
 // The morning brief as a Slack message (incoming-webhook Block Kit). Pure.
-// Only accounts with something to act on get a block; the quiet ones are
-// counted. Slack caps a message at 50 blocks and a text block at 3,000
-// characters, so long accounts are trimmed and the rest point to the page.
+//
+// Grouped by what to do, not by account: the first version repeated one long
+// sentence per account and read as a wall of text. Each section is one block
+// of short lines — account name (linked to its overview) and the finding —
+// biggest dollars first. Totals sit in a two-column header; quiet accounts
+// are only counted. Slack caps a message at 50 blocks and a text block at
+// 3,000 characters, so long sections are cut with a pointer to the page.
 
-const MAX_ACCOUNT_BLOCKS = 40;
+const MAX_LINES_PER_SECTION = 12;
 const MAX_TEXT = 2900;
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
-const conv = (n: number) => (Number.isInteger(Math.round(n * 10) / 10) ? String(Math.round(n)) : n.toFixed(1));
 
 function day(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", {
@@ -23,47 +24,54 @@ function day(iso: string): string {
   });
 }
 
+// Slack mrkdwn treats & < > as control characters in text.
+const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 export function briefToSlack(b: MorningBrief, appUrl: string): { text: string; blocks: unknown[] } {
+  const base = appUrl.replace(/\/$/, "");
+  const link = `${base}/ads/brief`;
   const active = b.accounts.filter((a) => a.items.length > 0);
   const quiet = b.accounts.length - active.length;
-  const link = `${appUrl.replace(/\/$/, "")}/ads/brief`;
-  const summary = `${b.accounts.length} accounts spent ${usd(b.totals.spendYesterday)} yesterday and ${usd(b.totals.spend7)} this week for ${b.totals.calls7} calls. ${active.length} need${active.length === 1 ? "s" : ""} something.`;
 
   const blocks: unknown[] = [
-    { type: "header", text: { type: "plain_text", text: `Google Ads morning brief — ${day(b.through)}` } },
-    { type: "section", text: { type: "mrkdwn", text: summary } },
-    { type: "divider" },
+    { type: "header", text: { type: "plain_text", text: `Google Ads · ${day(b.through)}` } },
+    {
+      type: "section",
+      fields: [
+        { type: "mrkdwn", text: `*Spent yesterday*\n${usd(b.totals.spendYesterday)}` },
+        { type: "mrkdwn", text: `*Last 7 days*\n${usd(b.totals.spend7)} · ${b.totals.calls7} calls` },
+      ],
+    },
   ];
 
-  for (const a of active.slice(0, MAX_ACCOUNT_BLOCKS)) {
-    const lines = [
-      `*${a.name}* — yesterday ${usd(a.spendYesterday)} (usual ${usd(a.spendUsual)}) · 7 days ${usd(a.spend7)}${a.calls7 !== null ? ` · ${a.calls7} calls` : ""} · ${conv(a.conv7)} Google conv`,
-      ...BRIEF_SECTIONS.flatMap((sec) =>
-        a.items.filter((x) => x.kind === sec.kind).map((x) => `${EMOJI[sec.tone]} ${sec.title}: ${x.text}`),
-      ),
-    ];
-    let text = lines.join("\n");
+  for (const sec of BRIEF_SECTIONS) {
+    const rows = active
+      .flatMap((a) => a.items.filter((x) => x.kind === sec.kind).map((x) => ({ a, x })))
+      .sort((p, q) => q.x.dollars - p.x.dollars);
+    if (rows.length === 0) continue;
+    const lines = rows
+      .slice(0, MAX_LINES_PER_SECTION)
+      .map(({ a, x }) => `• <${base}/ads/overview?account=${a.clientId}|${esc(a.name)}>  ${esc(x.short)}`);
+    if (rows.length > MAX_LINES_PER_SECTION) lines.push(`…${rows.length - MAX_LINES_PER_SECTION} more on the page`);
+    let text = `*${sec.title}*\n${lines.join("\n")}`;
     if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}…`;
-    blocks.push({ type: "section", text: { type: "mrkdwn", text } });
+    blocks.push({ type: "divider" }, { type: "section", text: { type: "mrkdwn", text } });
   }
-  if (active.length > MAX_ACCOUNT_BLOCKS) {
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: `…and ${active.length - MAX_ACCOUNT_BLOCKS} more accounts on the page.` },
-    });
-  }
+
   if (active.length === 0) {
-    blocks.push({ type: "section", text: { type: "mrkdwn", text: "Nothing to pause, no cost spikes, nothing to scale." } });
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: "Nothing to act on today." } });
   }
+
   blocks.push({
     type: "context",
     elements: [
       {
         type: "mrkdwn",
-        text: `${quiet} account${quiet === 1 ? "" : "s"} with nothing flagged · <${link}|Open the brief> (headline suggestions are there) · suggestions only, nothing was changed in Google Ads`,
+        text: `${active.length} of ${b.accounts.length} accounts flagged · ${quiet} quiet · <${link}|Open the brief> · read-only, nothing changed in Google Ads`,
       },
     ],
   });
 
-  return { text: `Google Ads morning brief — ${summary}`, blocks };
+  const summary = `${usd(b.totals.spendYesterday)} yesterday, ${usd(b.totals.spend7)} and ${b.totals.calls7} calls in 7 days · ${active.length} account${active.length === 1 ? "" : "s"} flagged`;
+  return { text: `Google Ads · ${day(b.through)} — ${summary}`, blocks };
 }

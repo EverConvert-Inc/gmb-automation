@@ -33,14 +33,20 @@ describe("briefToSlack", () => {
   };
   const json = JSON.stringify(briefToSlack(b, "https://gmb-automation.vercel.app/"));
 
-  it("headlines the day and totals, lists only flagged accounts, counts the quiet ones", () => {
-    expect(json).toContain("Google Ads morning brief — Wed, Dec 2");
-    expect(json).toContain("2 accounts spent $580 yesterday and $4,000 this week for 18 calls. 1 needs something.");
-    expect(json).toContain("*Atlanta*");
-    expect(json).toContain(":large_orange_circle: Add as negatives: “free lawyer”");
-    expect(json).not.toContain("*Quiet Co*");
-    expect(json).toContain("1 account with nothing flagged");
+  it("groups by what to do, one short line per account, quiet ones only counted", () => {
+    expect(json).toContain("Google Ads · Wed, Dec 2");
+    expect(json).toContain("*Spent yesterday*\\n$580");
+    expect(json).toContain("*Last 7 days*\\n$4,000 · 18 calls");
+    expect(json).toContain("*Add as negatives*");
+    expect(json).toContain("<https://gmb-automation.vercel.app/ads/overview?account=Atlanta|Atlanta>  “free lawyer” — $500");
+    expect(json).not.toContain("Quiet Co");
+    expect(json).toContain("1 of 2 accounts flagged · 1 quiet");
     expect(json).toContain("https://gmb-automation.vercel.app/ads/brief|Open the brief");
+  });
+
+  it("escapes Slack control characters in names", () => {
+    const amp = { ...b, accounts: [account("Hartley, Rowe & Fowler", true)] };
+    expect(JSON.stringify(briefToSlack(amp, "https://x"))).toContain("Hartley, Rowe &amp; Fowler");
   });
 
   it("stays inside Slack's block limit", () => {

@@ -71,7 +71,9 @@ export type BriefInputs = {
 };
 
 export type BriefItemKind = "tracking" | "spend" | "negative" | "campaign" | "cost" | "scale";
-export type BriefItem = { kind: BriefItemKind; text: string; dollars: number };
+// text: the full sentence (page). short: the same finding without the account
+// name, compact enough for one Slack line.
+export type BriefItem = { kind: BriefItemKind; text: string; short: string; dollars: number };
 
 export type AccountBrief = {
   clientId: string;
@@ -85,14 +87,14 @@ export type AccountBrief = {
   costPerLead: number | null; // Google-conversion baseline, when it can be trusted
   items: BriefItem[];
   notes: string[];
-  // How urgent: tracking gaps and spend stops first, then dollars at stake.
+  // How urgent: tracking problems and spend stops first, then dollars at stake.
   urgency: number;
   atStake: number;
 };
 
 // Section headings, in display order.
 export const BRIEF_SECTIONS: Array<{ kind: BriefItemKind; title: string; tone: "red" | "amber" | "green" | "muted" }> = [
-  { kind: "tracking", title: "Fix first", tone: "red" },
+  { kind: "tracking", title: "Check tracking", tone: "red" },
   { kind: "spend", title: "Spend changed", tone: "red" },
   { kind: "negative", title: "Add as negatives", tone: "amber" },
   { kind: "campaign", title: "No conversions this week", tone: "muted" },
@@ -108,19 +110,23 @@ export function buildBrief(i: BriefInputs): AccountBrief {
   const items: BriefItem[] = [];
   const notes: string[] = [];
 
-  // 1. Tracking gap: Google is missing most of the leads CallRail sees.
+  // 1. Tracking gap: Google records far fewer conversions than CallRail calls.
+  // Not an action line: raw first-time calls are mostly junk at law firms
+  // (checked live Dec 2026 — McDougall's 54 were ~7 real), so this said "fix
+  // first" on nearly every account every day. Whether REAL calls reach Google
+  // is judged weekly (ads-reconciliation-auto, tracking check). Here it only
+  // stops search terms and campaigns being judged on Google conversions.
   const trackingGap =
     i.calls7 !== null && i.calls7 >= BRIEF.trackingMinCalls && i.conv7 < i.calls7 * BRIEF.trackingShare;
   if (trackingGap) {
-    items.push({
-      kind: "tracking",
-      text: `Google Ads recorded ${plural(i.conv7, "conversion")} against ${plural(i.calls7 ?? 0, "call")} in CallRail this week — calls aren't reaching Google, so Smart Bidding and these numbers can't see most leads. Check the conversion setup (Reconciliation).`,
-      dollars: i.spend7,
-    });
+    notes.push(
+      `Google recorded ${plural(i.conv7, "conversion")} against ${plural(i.calls7 ?? 0, "CallRail call")} this week, so search terms and campaigns aren't judged on Google conversions. Whether real calls reach Google: Reconciliation.`,
+    );
   } else if (i.calls7 === null && i.spend7 > 0 && i.conv30 === 0) {
     items.push({
       kind: "tracking",
       text: `${usd(i.spend7)} this week and no Google conversion in ${BRIEF.baselineDays} days, with no CallRail linked — check conversion tracking.`,
+      short: `${usd(i.spend7)} this week, no conversions in ${BRIEF.baselineDays} days and no CallRail linked`,
       dollars: i.spend7,
     });
   }
@@ -130,6 +136,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     items.push({
       kind: "spend",
       text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — check billing, disapprovals or a paused campaign.`,
+      short: `${usd(i.spendYesterday)} yesterday, usually ${usd(i.spendUsual)} — billing, disapprovals or a paused campaign?`,
       dollars: i.spendUsual - i.spendYesterday,
     });
   } else if (
@@ -140,6 +147,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     items.push({
       kind: "spend",
       text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — a budget change or a broad new match?`,
+      short: `${usd(i.spendYesterday)} yesterday, usually ${usd(i.spendUsual)} — budget change or a broad new match?`,
       dollars: i.spendYesterday - i.spendUsual,
     });
   }
@@ -156,6 +164,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
       items.push({
         kind: "negative",
         text: `“${t.name}” (${t.context}) — ${usd(t.cost)} this week, ${plural(t.clicks, "click")}, no conversions; your cost per lead is ${usd(baseline)}.`,
+        short: `“${t.name}” — ${usd(t.cost)}, ${plural(t.clicks, "click")}, no conversions (cost per lead ${usd(baseline)})`,
         dollars: t.cost,
       });
     }
@@ -163,6 +172,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
       items.push({
         kind: "campaign",
         text: `${c.name} (${c.context}) — ${usd(c.cost)} this week, ${plural(c.clicks, "click")}, no Google conversions.`,
+        short: `${c.name} — ${usd(c.cost)}, ${plural(c.clicks, "click")}, no conversions`,
         dollars: c.cost,
       });
     }
@@ -185,13 +195,14 @@ export function buildBrief(i: BriefInputs): AccountBrief {
       items.push({
         kind: "cost",
         text: `Cost per ${unit} up ${Math.round(rise * 100)}% this week: ${usd(now)} vs ${usd(before)} (${plural(leadsNow, unit)} vs ${conv(leadsBefore)}).`,
+        short: `${usd(now)} per ${unit}, was ${usd(before)} (+${Math.round(rise * 100)}%, ${plural(leadsNow, unit)} vs ${conv(leadsBefore)})`,
         dollars: (now - before) * leadsNow,
       });
     }
   }
 
   // 6. Scale — never alongside a tracking gap: it can't be read straight.
-  if (i.scale && !trackingGap) items.push({ kind: "scale", text: i.scale, dollars: 0 });
+  if (i.scale && !trackingGap) items.push({ kind: "scale", text: i.scale, short: i.scale, dollars: 0 });
 
   const urgency = items.some((x) => x.kind === "tracking" || x.kind === "spend") ? 0 : items.some((x) => x.kind !== "scale") ? 1 : items.length ? 2 : 3;
   return {

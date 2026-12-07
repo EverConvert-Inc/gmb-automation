@@ -115,9 +115,10 @@ export function GoogleAdsMorningBriefView({ b, headlineRounds = {} }: { b: Morni
         <summary className="cursor-pointer">How this is decided</summary>
         <ul className="mt-2 list-disc space-y-1 pl-5">
           <li>
-            Fix first: Google recorded under {Math.round(BRIEF.trackingShare * 100)}% of the account&apos;s CallRail calls
-            as conversions (on {BRIEF.trackingMinCalls}+ calls). Nothing else is judged on Google conversions for that
-            account until it&apos;s fixed.
+            When Google records under {Math.round(BRIEF.trackingShare * 100)}% of the account&apos;s CallRail calls as
+            conversions (on {BRIEF.trackingMinCalls}+ calls), search terms and campaigns aren&apos;t judged on Google
+            conversions for it. Whether its real calls reach Google is checked weekly on Reconciliation. Check tracking:
+            spending with no conversion in 30 days and no CallRail linked.
           </li>
           <li>
             Spend changed: yesterday at or below {Math.round(BRIEF.dropShare * 100)}% of the account&apos;s usual day, or

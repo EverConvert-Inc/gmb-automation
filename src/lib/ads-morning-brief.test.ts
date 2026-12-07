@@ -34,18 +34,24 @@ const campaign = (name: string, cost: number) => ({ ...term(name, cost), kind: "
 const kinds = (b: ReturnType<typeof buildBrief>) => b.items.map((x) => x.kind);
 
 describe("the screenshot cases", () => {
-  it("McDougall: 0.5 conversions vs 10 calls is a tracking gap, and no campaign is flagged on Google conversions", () => {
+  it("McDougall: 0.5 conversions vs 10 calls — no campaign judged on Google conversions, and no daily alarm", () => {
     const b = buildBrief(
       base({ conv7: 0.5, calls7: 10, conv30: 43, candidates: [campaign("Greenville Map", 194), campaign("PM Maps All", 300)] }),
     );
-    expect(kinds(b)).toEqual(["tracking"]);
-    expect(b.items[0].text).toMatch(/^Google Ads recorded 0\.5 conversions against 10 calls in CallRail this week/);
+    expect(kinds(b)).toEqual([]);
+    expect(b.notes[0]).toMatch(/^Google recorded 0\.5 conversions against 10 CallRail calls this week/);
     expect(b.costPerLead).toBeNull();
   });
 
-  it("GMV: no conversions but calls — tracking, never 'pause the account' next to 'scale'", () => {
+  it("GMV: no conversions but calls — never 'scale' on numbers that can't be read", () => {
     const b = buildBrief(base({ conv7: 0, conv30: 0, calls7: 4, scale: "Budget-limited (62% lost)" }));
+    expect(kinds(b)).toEqual([]);
+  });
+
+  it("no CallRail and no conversions in 30 days is still a tracking check", () => {
+    const b = buildBrief(base({ conv7: 0, conv30: 0, calls7: null, callsPrior7: null }));
     expect(kinds(b)).toEqual(["tracking"]);
+    expect(b.items[0].short).toContain("no CallRail linked");
   });
 });
 
@@ -95,7 +101,7 @@ describe("orderBriefs", () => {
     const quiet = buildBrief(base({ clientId: "q", spend7: 9000, spendPrior7: 9000 }));
     const scale = buildBrief(base({ clientId: "s", scale: "Budget-limited" }));
     const negative = buildBrief(base({ clientId: "n", candidates: [term("a", 900)] }));
-    const tracking = buildBrief(base({ clientId: "t", conv7: 0, calls7: 8 }));
+    const tracking = buildBrief(base({ clientId: "t", spendYesterday: 5, spendUsual: 150 }));
     expect(orderBriefs([quiet, scale, negative, tracking]).map((b) => b.clientId)).toEqual(["t", "n", "s", "q"]);
   });
 });
