@@ -1,0 +1,1 @@
+ALTER TABLE "ppc_clients" ADD COLUMN "google_ads_login_customer_id" text;

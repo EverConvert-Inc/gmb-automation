@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { oauthCredentials, ppcClients } from "@/lib/db/schema";
 import { decryptString } from "@/lib/crypto";
-import { discoverGoogleAdsCustomers } from "@/lib/google-ads";
+import { discoverGoogleAdsCustomers, managerForPick, type DiscoveredCustomer } from "@/lib/google-ads";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -58,8 +58,7 @@ export async function POST(
   let autoBoundCustomerId: string | null = null;
   let status: "linked" | "needs_picker" | "no_customers" | "list_failed";
   let errorMessage: string | null = null;
-  let discoveredCustomers: Array<{ id: string; name: string | null }> | null =
-    null;
+  let discoveredCustomers: DiscoveredCustomer[] | null = null;
   try {
     const customers = await Promise.race([
       discoverGoogleAdsCustomers(refreshToken),
@@ -85,7 +84,12 @@ export async function POST(
     .update(ppcClients)
     .set({
       googleAdsOauthTokenId: cred.id,
-      ...(autoBoundCustomerId ? { googleAdsCustomerId: autoBoundCustomerId } : {}),
+      ...(autoBoundCustomerId
+        ? {
+            googleAdsCustomerId: autoBoundCustomerId,
+            googleAdsLoginCustomerId: managerForPick(discoveredCustomers, autoBoundCustomerId),
+          }
+        : {}),
       ...(discoveredCustomers
         ? { googleAdsDiscoveredCustomersJson: discoveredCustomers }
         : {}),

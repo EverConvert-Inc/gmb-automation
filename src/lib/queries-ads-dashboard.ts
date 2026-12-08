@@ -387,7 +387,9 @@ export async function getKeywordReport(
 
 type GaqlRow = Record<string, Record<string, unknown> | undefined>;
 
-async function liveCredentials(clientId: string): Promise<{ refreshToken: string; customerId: string }> {
+async function liveCredentials(
+  clientId: string,
+): Promise<{ refreshToken: string; customerId: string; loginCustomerId: string | null }> {
   const client = await db.query.ppcClients.findFirst({ where: eq(ppcClients.id, clientId) });
   if (!client?.googleAdsOauthTokenId || !client.googleAdsCustomerId) {
     throw new Error("PPC client is not linked to Google Ads");
@@ -396,12 +398,16 @@ async function liveCredentials(clientId: string): Promise<{ refreshToken: string
     where: eq(oauthCredentials.id, client.googleAdsOauthTokenId),
   });
   if (!cred) throw new Error("OAuth credential row missing");
-  return { refreshToken: decryptString(cred.refreshTokenEncrypted), customerId: client.googleAdsCustomerId };
+  return {
+    refreshToken: decryptString(cred.refreshTokenEncrypted),
+    customerId: client.googleAdsCustomerId,
+    loginCustomerId: client.googleAdsLoginCustomerId,
+  };
 }
 
 async function liveCustomer(clientId: string) {
-  const { refreshToken, customerId } = await liveCredentials(clientId);
-  return getCustomer(refreshToken, customerId);
+  const { refreshToken, customerId, loginCustomerId } = await liveCredentials(clientId);
+  return getCustomer(refreshToken, customerId, loginCustomerId);
 }
 
 function enumName(name: string, raw: unknown): string {
@@ -1152,12 +1158,12 @@ function effectiveTracking(own: unknown, account: string): { value: string; sour
 
 export async function getAccountCampaignSettings(clientId: string): Promise<AccountCampaignSettings> {
   const creds = await liveCredentials(clientId);
-  const customer = getCustomer(creds.refreshToken, creds.customerId);
+  const customer = getCustomer(creds.refreshToken, creds.customerId, creds.loginCustomerId);
 
   // Channel prioritization is v26-only and may not be enabled for every
   // account (Google can return CUSTOMER_NOT_ALLOWLISTED). Separate and
   // non-fatal, like the AI Max read.
-  const channelsQuery = readAccountChannelSettings(creds.refreshToken, creds.customerId).then(
+  const channelsQuery = readAccountChannelSettings(creds.refreshToken, creds.customerId, creds.loginCustomerId).then(
     (data) => ({ data, error: null as string | null }),
     (err: unknown) => ({ data: null, error: stringifyError(err) }),
   );

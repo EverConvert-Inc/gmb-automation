@@ -193,7 +193,7 @@ export default async function PpcClientDetailPage({
         googleAdsCustomerId={row.googleAdsCustomerId}
         googleAdsDiscoveredCustomers={
           (row.googleAdsDiscoveredCustomersJson as
-            | Array<{ id: string; name: string | null }>
+            | Array<{ id: string; name: string | null; managerName?: string | null }>
             | null) ?? null
         }
         callrailLinked={row.callrailCompanyId !== null}

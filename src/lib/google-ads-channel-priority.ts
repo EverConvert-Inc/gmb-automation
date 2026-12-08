@@ -36,14 +36,15 @@ function apiError(status: number, body: unknown): string {
   return [code, first?.message ?? e?.message ?? `HTTP ${status}`].filter(Boolean).join(": ");
 }
 
-async function searchV26(token: string, customerId: string, query: string): Promise<Array<Record<string, unknown>>> {
+async function searchV26(token: string, customerId: string, query: string, loginCustomerId?: string | null): Promise<Array<Record<string, unknown>>> {
   const env = loadEnv();
   const headers: Record<string, string> = {
     authorization: `Bearer ${token}`,
     "developer-token": env.developerToken,
     "content-type": "application/json",
   };
-  if (env.loginCustomerId) headers["login-customer-id"] = normalizeCustomerId(env.loginCustomerId);
+  const login = loginCustomerId ?? env.loginCustomerId;
+  if (login) headers["login-customer-id"] = normalizeCustomerId(login);
   const rows: Array<Record<string, unknown>> = [];
   let pageToken: string | undefined;
   do {
@@ -65,11 +66,15 @@ export type AccountChannelSettings = {
   account: unknown; // customer default settings, or undefined
 };
 
-export async function readAccountChannelSettings(refreshToken: string, customerId: string): Promise<AccountChannelSettings> {
+export async function readAccountChannelSettings(
+  refreshToken: string,
+  customerId: string,
+  loginCustomerId?: string | null,
+): Promise<AccountChannelSettings> {
   const token = await accessToken(refreshToken);
   const [budgets, customer] = await Promise.all([
-    searchV26(token, customerId, "SELECT campaign_budget.id, campaign_budget.budget_network_settings.settings FROM campaign_budget"),
-    searchV26(token, customerId, "SELECT customer_budget_network_setting.budget_network_settings.settings FROM customer_budget_network_setting"),
+    searchV26(token, customerId, "SELECT campaign_budget.id, campaign_budget.budget_network_settings.settings FROM campaign_budget", loginCustomerId),
+    searchV26(token, customerId, "SELECT customer_budget_network_setting.budget_network_settings.settings FROM customer_budget_network_setting", loginCustomerId),
   ]);
   const byBudgetId = new Map<string, unknown>();
   for (const r of budgets) {

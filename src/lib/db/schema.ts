@@ -435,6 +435,10 @@ export const ppcClients = pgTable(
     // (which lives in oauth_credentials) because one Google account can
     // manage many Google Ads customer ids and the user picks one to bind.
     googleAdsCustomerId: text("google_ads_customer_id"),
+    // The manager this account is reached through (login-customer-id); null =
+    // the EverConvert MCC. Set from the account picker for accounts under
+    // another manager.
+    googleAdsLoginCustomerId: text("google_ads_login_customer_id"),
     googleAdsOauthTokenId: uuid("google_ads_oauth_token_id").references(
       () => oauthCredentials.id,
       { onDelete: "set null" },

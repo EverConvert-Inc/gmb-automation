@@ -69,10 +69,13 @@ export async function listAccessibleCustomers(
   }));
 }
 
+// loginCustomerId: the manager the request goes through. Absent or null =
+// the EverConvert MCC (GOOGLE_ADS_LOGIN_CUSTOMER_ID). A PPC account under
+// another manager stores that manager (ppc_clients.google_ads_login_customer_id).
 export function getCustomer(
   refreshToken: string,
   customerId: string,
-  loginCustomerId?: string,
+  loginCustomerId?: string | null,
 ): Customer {
   const env = loadEnv();
   const api = newApi(env);
@@ -86,149 +89,128 @@ export function getCustomer(
   });
 }
 
+// managerId: the manager to go through for this account (login-customer-id).
+// null = the EverConvert MCC (GOOGLE_ADS_LOGIN_CUSTOMER_ID), which is what
+// every account used before other managers were listed, so accounts already
+// under it keep exactly the access they had. managerName: shown in the picker
+// when it isn't the EverConvert MCC.
 export type DiscoveredCustomer = {
   id: string;
   name: string | null;
+  managerId?: string | null;
+  managerName?: string | null;
 };
 
-// Resolve every customer id the OAuth user can see, plus best-effort
-// descriptive names. Used to populate the customer-id dropdown on the
-// PPC client admin page so operators pick instead of typing digits.
+// The manager to save with a picked account, from the stored picker list.
+// null (the EverConvert MCC) when the list predates managers or the id was
+// typed in by hand.
+export function managerForPick(discovered: unknown, customerId: string | null | undefined): string | null {
+  if (!customerId || !Array.isArray(discovered)) return null;
+  const id = normalizeCustomerId(customerId);
+  const hit = (discovered as DiscoveredCustomer[]).find((c) => c && normalizeCustomerId(String(c.id)) === id);
+  return hit?.managerId ? normalizeCustomerId(hit.managerId) : null;
+}
+
+type ClientRow = {
+  customer_client?: {
+    id?: string | number | null;
+    descriptive_name?: string | null;
+    manager?: boolean | null;
+  };
+};
+
+// Every Google Ads account the connected login can reach, for the account
+// picker: accounts it can open directly, and every account under each manager
+// it can open (at any depth), each with the manager to go through.
 //
-// We also expand any manager (MCC) accounts via customer_client to surface
-// their children — typical agency setup is one MCC with many child clients
-// and we don't want the operator to have to know each child's id.
+// Each directly reachable account is queried through ITSELF as the login,
+// never through the EverConvert MCC: a request sent via a manager that doesn't
+// hold the account is refused, which is why accounts under another firm's
+// manager used to be missing from the list.
 //
 // opts.extraManagerId is an opt-in escape hatch for managers that never
 // show up in listAccessibleCustomers() at all — e.g. a separate LSA MCC
 // the refresh token can still reach via an explicit login_customer_id
-// override (see getCustomer), but that Google never lists as directly
-// accessible to this OAuth user. The loop below only expands managers it
-// finds inside `accessible`, so it would never surface such a manager's
-// children on its own. Only pass this when you actually want that extra
-// probe — existing callers that don't pass it (PPC's discovery) are
-// completely unaffected, regardless of whether the underlying env var is
-// set anywhere in the deployment.
+// override. Only LSA passes it.
 export async function discoverGoogleAdsCustomers(
   refreshToken: string,
   opts?: { extraManagerId?: string },
 ): Promise<DiscoveredCustomer[]> {
   const accessible = await listAccessibleCustomers(refreshToken);
-  // Map by id so MCC expansion doesn't introduce duplicates.
-  const byId = new Map<string, DiscoveredCustomer>();
-  for (const c of accessible) {
-    byId.set(c.customerId, { id: c.customerId, name: null });
-  }
-  // For each accessible customer, try to pull its descriptive name and (if
-  // it's a manager) its children. Failures are skipped per-customer so a
-  // single permissioning glitch doesn't kill the whole list.
+  const envManager = loadEnv().loginCustomerId;
+  const everconvert = envManager ? normalizeCustomerId(envManager) : null;
+
+  const names = new Map<string, string | null>();
+  const direct = new Set<string>(); // non-manager accounts the login opens directly
+  const managers = new Set<string>(); // managers: expanded, never listed themselves
+  const viaManager = new Map<string, string[]>(); // account -> managers holding it
+
+  const expand = async (managerId: string) => {
+    managers.add(managerId);
+    const rows = (await getCustomer(refreshToken, managerId, managerId).query(`
+      SELECT
+        customer_client.id,
+        customer_client.descriptive_name,
+        customer_client.manager
+      FROM customer_client
+    `)) as ClientRow[];
+    for (const r of rows) {
+      const cc = r.customer_client;
+      if (!cc?.id) continue;
+      const id = normalizeCustomerId(String(cc.id));
+      if (id === managerId || cc.manager) continue; // the manager itself, nested managers
+      if (!names.get(id)) names.set(id, cc.descriptive_name ?? null);
+      viaManager.set(id, [...(viaManager.get(id) ?? []), managerId]);
+    }
+  };
+
+  // Failures are skipped per account so one permissioning glitch doesn't
+  // empty the whole list; an account that can't be read still lists by id.
   await Promise.all(
     accessible.map(async (c) => {
+      const id = normalizeCustomerId(c.customerId);
       try {
-        const customer = getCustomer(refreshToken, c.customerId);
-        // Descriptive name + manager flag for this customer itself.
-        const selfRows = (await customer.query(`
+        const selfRows = (await getCustomer(refreshToken, id, id).query(`
           SELECT customer.id, customer.descriptive_name, customer.manager
           FROM customer
-        `)) as Array<{
-          customer?: {
-            id?: string | number | null;
-            descriptive_name?: string | null;
-            manager?: boolean | null;
-          };
-        }>;
+        `)) as Array<{ customer?: { descriptive_name?: string | null; manager?: boolean | null } }>;
         const self = selfRows[0]?.customer;
-        if (self) {
-          byId.set(c.customerId, {
-            id: c.customerId,
-            name: self.descriptive_name ?? null,
-          });
-          if (self.manager) {
-            // Expand children one level. Direct children only — agency MCCs
-            // typically don't nest beyond that and recursive expansion adds
-            // a lot of cost for little payoff.
-            const childRows = (await customer.query(`
-              SELECT
-                customer_client.id,
-                customer_client.descriptive_name,
-                customer_client.level,
-                customer_client.manager
-              FROM customer_client
-              WHERE customer_client.level <= 1
-            `)) as Array<{
-              customer_client?: {
-                id?: string | number | null;
-                descriptive_name?: string | null;
-                manager?: boolean | null;
-              };
-            }>;
-            for (const r of childRows) {
-              const cc = r.customer_client;
-              if (!cc?.id) continue;
-              const id = normalizeCustomerId(String(cc.id));
-              if (id === c.customerId) continue; // skip self
-              if (cc.manager) continue; // skip nested managers
-              byId.set(id, {
-                id,
-                name: cc.descriptive_name ?? null,
-              });
-            }
-          }
-        }
+        names.set(id, self?.descriptive_name ?? names.get(id) ?? null);
+        if (self?.manager) await expand(id);
+        else direct.add(id);
       } catch {
-        // Leave the entry with name=null so the dropdown still shows the
-        // bare id and the operator can pick it.
+        if (!names.has(id)) names.set(id, null);
+        direct.add(id);
       }
     }),
   );
 
   if (opts?.extraManagerId) {
+    const m = normalizeCustomerId(opts.extraManagerId);
     try {
-      // customer_id and login_customer_id both set to the manager itself —
-      // the standard pattern for querying a manager's own customer_client
-      // list when that manager isn't otherwise directly accessible to this
-      // refresh token (mirrors how getCustomer() lets a per-client
-      // login_customer_id reach a customer the token can't see directly).
-      const managerCustomer = getCustomer(
-        refreshToken,
-        opts.extraManagerId,
-        opts.extraManagerId,
-      );
-      const childRows = (await managerCustomer.query(`
-        SELECT
-          customer_client.id,
-          customer_client.descriptive_name,
-          customer_client.level,
-          customer_client.manager
-        FROM customer_client
-        WHERE customer_client.level <= 1
-      `)) as Array<{
-        customer_client?: {
-          id?: string | number | null;
-          descriptive_name?: string | null;
-          manager?: boolean | null;
-        };
-      }>;
-      for (const r of childRows) {
-        const cc = r.customer_client;
-        if (!cc?.id) continue;
-        const id = normalizeCustomerId(String(cc.id));
-        if (id === normalizeCustomerId(opts.extraManagerId)) continue; // skip the manager itself
-        if (cc.manager) continue; // skip nested managers
-        // Don't overwrite an entry already resolved via the accessible-
-        // customers path above — that one may carry a better name.
-        if (!byId.has(id)) {
-          byId.set(id, { id, name: cc.descriptive_name ?? null });
-        }
-      }
+      await expand(m);
     } catch {
-      // Same fail-soft rationale as the per-customer expansion above — a
-      // misconfigured or unreachable manager id shouldn't take down
+      // A misconfigured or unreachable manager id shouldn't take down
       // discovery for every other customer.
     }
   }
 
-  return Array.from(byId.values()).sort((a, b) => {
+  const out: DiscoveredCustomer[] = [];
+  for (const [id, name] of names) {
+    if (managers.has(id)) continue; // a manager itself isn't pickable
+    const holders = viaManager.get(id) ?? [];
+    // The EverConvert MCC first (unchanged access for every existing
+    // account), then direct access, then the first other manager.
+    const managerId =
+      everconvert && holders.includes(everconvert) ? null : direct.has(id) ? id : (holders[0] ?? null);
+    out.push({
+      id,
+      name,
+      managerId,
+      managerName: managerId && managerId !== id ? (names.get(managerId) ?? managerId) : null,
+    });
+  }
+  return out.sort((a, b) => {
     const an = a.name ?? "";
     const bn = b.name ?? "";
     if (an && bn) return an.localeCompare(bn);
@@ -267,8 +249,9 @@ export async function pullDailyMetrics(
   customerId: string,
   fromDate: string,
   toDate: string,
+  loginCustomerId?: string | null,
 ): Promise<AdsDailyMetricsRow[]> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   const rows = await customer.query(`
     SELECT
       campaign.id,
@@ -596,8 +579,9 @@ function decodeAdvertisingChannelType(raw: unknown): string {
 export async function pullCallViewRows(
   refreshToken: string,
   customerId: string,
+  loginCustomerId?: string | null,
 ): Promise<CallViewRow[]> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   const rows = await customer.query(`
     SELECT
       call_view.start_call_date_time,
@@ -678,8 +662,9 @@ export async function pullKeywordDaily(
   customerId: string,
   fromDate: string,
   toDate: string,
+  loginCustomerId?: string | null,
 ): Promise<KeywordDailyRow[]> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   const rows = (await customer.query(`
     SELECT
       campaign.id,
@@ -761,8 +746,9 @@ export async function pullSearchTermDaily(
   customerId: string,
   fromDate: string,
   toDate: string,
+  loginCustomerId?: string | null,
 ): Promise<SearchTermDailyRow[]> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   const metricsAndFrom = `
       segments.date,
       metrics.clicks,
@@ -897,8 +883,9 @@ export async function pullSearchCampaignDaily(
   customerId: string,
   fromDate: string,
   toDate: string,
+  loginCustomerId?: string | null,
 ): Promise<SearchCampaignDailyRow[]> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   const rows = (await customer.query(`
     SELECT
       campaign.id,
@@ -983,8 +970,9 @@ export async function pullAccountHealth(
   customerId: string,
   monthStart: string,
   toDate: string,
+  loginCustomerId?: string | null,
 ): Promise<AccountHealthPull> {
-  const customer = getCustomer(refreshToken, customerId);
+  const customer = getCustomer(refreshToken, customerId, loginCustomerId);
   type Row = Record<string, Record<string, unknown> | undefined>;
   const q = (gaql: string) => customer.query(gaql) as Promise<Row[]>;
   const dateWhere = `segments.date BETWEEN '${monthStart}' AND '${toDate}'`;

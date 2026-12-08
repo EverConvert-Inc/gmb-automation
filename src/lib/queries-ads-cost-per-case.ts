@@ -23,6 +23,7 @@ export type Client = {
   trackerFilters: string[];
   gmbFilters: string[];
   customerId: string | null;
+  loginCustomerId: string | null;
   oauthTokenId: string | null;
 };
 
@@ -39,7 +40,7 @@ async function callViewFor(c: Client, strict: boolean): Promise<CallViewRow[]> {
   if (!c.customerId || !c.oauthTokenId) return [];
   try {
     const token = await refreshTokenFor(c);
-    return token ? await pullCallViewRows(token, c.customerId) : [];
+    return token ? await pullCallViewRows(token, c.customerId, c.loginCustomerId) : [];
   } catch (e) {
     // The signed-case alert stores its verdict once: fail and retry next
     // hour rather than read an ad call as organic for good.
@@ -135,6 +136,7 @@ export async function clients(id?: string): Promise<Client[]> {
       trackerFilters: ppcClients.signedCaseNameFilters,
       gmbFilters: ppcClients.gmbCallrailNameFilters,
       customerId: ppcClients.googleAdsCustomerId,
+      loginCustomerId: ppcClients.googleAdsLoginCustomerId,
       oauthTokenId: ppcClients.googleAdsOauthTokenId,
     })
     .from(ppcClients)

@@ -18,7 +18,7 @@ type ExistingAdsCredential = {
   accountEmail: string;
   updatedAt: Date;
 };
-type DiscoveredAdsCustomer = { id: string; name: string | null };
+type DiscoveredAdsCustomer = { id: string; name: string | null; managerName?: string | null };
 
 export type PpcClientAdminProps = {
   id: string;
@@ -508,10 +508,15 @@ export function PpcClientAdminCard(props: PpcClientAdminProps) {
                       return {
                         id: c.id,
                         name: c.name,
+                        // Accounts outside the EverConvert MCC say which
+                        // manager they're under.
                         meta:
-                          linked && linked.length > 0
-                            ? `Already linked to: ${linked.join(", ")}`
-                            : null,
+                          [
+                            c.managerName ? `Under ${c.managerName}` : null,
+                            linked && linked.length > 0 ? `Already linked to: ${linked.join(", ")}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || null,
                       };
                     })}
                     value={customerDraft}

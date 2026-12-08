@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { callrailWebhookSecrets, ppcClients } from "@/lib/db/schema";
 import { isUsStateCode } from "@/lib/us-states";
+import { managerForPick } from "@/lib/google-ads";
 
 export const runtime = "nodejs";
 
@@ -80,9 +81,20 @@ export async function PATCH(
     }
   }
 
+  // Picking an account also saves the manager it's reached through (null =
+  // the EverConvert MCC), read from the picker list it was chosen from.
+  let login: { googleAdsLoginCustomerId: string | null } | Record<string, never> = {};
+  if (parsed.googleAdsCustomerId !== undefined) {
+    const current = await db.query.ppcClients.findFirst({
+      where: eq(ppcClients.id, id),
+      columns: { googleAdsDiscoveredCustomersJson: true },
+    });
+    login = { googleAdsLoginCustomerId: managerForPick(current?.googleAdsDiscoveredCustomersJson, parsed.googleAdsCustomerId) };
+  }
+
   const [row] = await db
     .update(ppcClients)
-    .set({ ...parsed, updatedAt: new Date() })
+    .set({ ...parsed, ...login, updatedAt: new Date() })
     .where(eq(ppcClients.id, id))
     .returning();
   if (!row) return NextResponse.json({ error: "not found" }, { status: 404 });

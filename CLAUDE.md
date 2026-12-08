@@ -392,7 +392,9 @@ have been confirmed to return different totals seconds apart.
 `GOOGLE_OAUTH_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URI` (GBP OAuth) ·
 `GOOGLE_ADS_DEVELOPER_TOKEN` / `GOOGLE_ADS_OAUTH_CLIENT_ID` /
 `GOOGLE_ADS_OAUTH_CLIENT_SECRET` (falls back to the GBP OAuth client if unset) /
-`GOOGLE_ADS_LOGIN_CUSTOMER_ID` (PPC MCC) / `GOOGLE_ADS_LSA_MANAGER_ID` (LSA MCC
+`GOOGLE_ADS_LOGIN_CUSTOMER_ID` (PPC MCC; a PPC account under another manager stores that
+manager in `ppc_clients.google_ads_login_customer_id`, set from the account picker — every
+PPC Google Ads read must pass it) / `GOOGLE_ADS_LSA_MANAGER_ID` (LSA MCC
 override) · `CALLRAIL_API_KEY` / `CALLRAIL_ACCOUNT_ID` / `CALLRAIL_API_BASE` ·
 `REDDIT_ADS_APP_ID` / `REDDIT_ADS_APP_SECRET` / `REDDIT_ADS_REDIRECT_URI` /
 `REDDIT_ADS_USER_AGENT` (required; Reddit throttles default UAs) ·

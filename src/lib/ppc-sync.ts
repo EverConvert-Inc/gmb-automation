@@ -113,6 +113,7 @@ export async function syncGoogleAdsForClient(
       client.googleAdsCustomerId,
       opts.fromDate,
       opts.toDate,
+      client.googleAdsLoginCustomerId,
     );
 
     // Upsert campaign dimension rows so we have stable internal ids to FK
@@ -265,6 +266,7 @@ export async function syncCallrailForClient(
           callViewRows = await pullCallViewRows(
             refreshToken,
             client.googleAdsCustomerId,
+            client.googleAdsLoginCustomerId,
           );
         }
       } catch (err) {

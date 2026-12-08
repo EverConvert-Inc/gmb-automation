@@ -184,9 +184,9 @@ export async function syncSearchTermsForClient(
     // are subtracted from each other (the two gap rows), so they always
     // have to describe the same window as of the same run.
     const [keywordRaw, searchTermRaw, campaignRaw] = await Promise.all([
-      pullKeywordDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate),
-      pullSearchTermDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate),
-      pullSearchCampaignDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate),
+      pullKeywordDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
+      pullSearchTermDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
+      pullSearchCampaignDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
     ]);
     // Search campaigns only, all three: the campaign pull is filtered to
     // SEARCH, but keyword_view also carries Display keywords and

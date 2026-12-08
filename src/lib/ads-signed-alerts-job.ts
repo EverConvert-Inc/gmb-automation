@@ -57,7 +57,7 @@ async function pullAll(companyId: string, from: string, to: string): Promise<Cal
 async function liveSpend(c: Client, from: string, to: string, campaignIds: string[] | null): Promise<number> {
   const token = c.customerId ? await refreshTokenFor(c) : null;
   if (!token || !c.customerId) throw new Error("No Google Ads account linked");
-  const rows = await pullDailyMetrics(token, c.customerId, from, to);
+  const rows = await pullDailyMetrics(token, c.customerId, from, to, c.loginCustomerId);
   const micros = rows
     .filter((r) => (campaignIds ? campaignIds.includes(r.campaignId) : r.advertisingChannelType !== "LOCAL_SERVICES"))
     .reduce((sum, r) => sum + r.costMicros, 0n);

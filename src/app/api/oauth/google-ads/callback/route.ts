@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { oauthCredentials, ppcClients } from "@/lib/db/schema";
 import { encryptString, hmacVerify } from "@/lib/crypto";
-import { discoverGoogleAdsCustomers } from "@/lib/google-ads";
+import { discoverGoogleAdsCustomers, managerForPick, type DiscoveredCustomer } from "@/lib/google-ads";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -153,8 +153,7 @@ export async function GET(req: Request) {
   let autoBoundCustomerId: string | null = null;
   let customerError: string | null = null;
   let customerErrorMessage: string | null = null;
-  let discoveredCustomers: Array<{ id: string; name: string | null }> | null =
-    null;
+  let discoveredCustomers: DiscoveredCustomer[] | null = null;
   try {
     // Wrap with a hard timeout — google-ads-api uses gRPC under the hood
     // and can hang indefinitely on network blips; without this the user
@@ -186,7 +185,12 @@ export async function GET(req: Request) {
     .update(ppcClients)
     .set({
       googleAdsOauthTokenId: credId,
-      ...(autoBoundCustomerId ? { googleAdsCustomerId: autoBoundCustomerId } : {}),
+      ...(autoBoundCustomerId
+        ? {
+            googleAdsCustomerId: autoBoundCustomerId,
+            googleAdsLoginCustomerId: managerForPick(discoveredCustomers, autoBoundCustomerId),
+          }
+        : {}),
       ...(discoveredCustomers
         ? { googleAdsDiscoveredCustomersJson: discoveredCustomers }
         : {}),

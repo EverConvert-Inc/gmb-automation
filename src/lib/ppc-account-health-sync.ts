@@ -86,7 +86,7 @@ export async function syncAccountHealthForClient(
 
     const w = monthToDateWindow(opts.through);
     const [pull, audit] = await Promise.all([
-      pullAccountHealth(refreshToken, client.googleAdsCustomerId, w.monthStart, w.through),
+      pullAccountHealth(refreshToken, client.googleAdsCustomerId, w.monthStart, w.through, client.googleAdsLoginCustomerId),
       getConversionAudit(ppcClientId, { from: w.monthStart, to: w.through }, null),
     ]);
     const budgets = rollupBudgets(pull.budgetCampaigns);

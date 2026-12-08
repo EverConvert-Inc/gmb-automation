@@ -60,7 +60,7 @@ export async function getFlaggedCampaigns(): Promise<FlaggedCampaign[]> {
       // GOOGLE_ADS_LOGIN_CUSTOMER_ID env var (see getCustomer), same as
       // pullDailyMetrics. LSA's per-client loginCustomerId/extraManagerId
       // pattern doesn't apply here.
-      const customer = getCustomer(refreshToken, client.googleAdsCustomerId);
+      const customer = getCustomer(refreshToken, client.googleAdsCustomerId, client.googleAdsLoginCustomerId);
 
       const rows = await customer.query(`
         SELECT campaign.id, campaign.name, campaign.status, campaign.optimization_score, metrics.optimization_score_url
