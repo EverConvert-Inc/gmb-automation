@@ -76,7 +76,7 @@ export type BriefInputs = {
   scale: string | null; // from the account-health triage's opportunity
 };
 
-export type BriefItemKind = "tracking" | "spend" | "negative" | "campaign" | "cost" | "scale";
+export type BriefItemKind = "tracking" | "spend_drop" | "spend_up" | "negative" | "campaign" | "cost" | "scale";
 // text: the full sentence (page). short: the same finding without the account
 // name, compact enough for one Slack line.
 export type BriefItem = { kind: BriefItemKind; text: string; short: string; dollars: number };
@@ -99,14 +99,16 @@ export type AccountBrief = {
   atStake: number;
 };
 
-// Section headings, in display order.
-export const BRIEF_SECTIONS: Array<{ kind: BriefItemKind; title: string; tone: "red" | "amber" | "green" | "muted" }> = [
-  { kind: "tracking", title: "Check tracking", tone: "red" },
-  { kind: "spend", title: "Spend changed", tone: "red" },
-  { kind: "negative", title: "Add as negatives", tone: "amber" },
-  { kind: "campaign", title: "No conversions this week", tone: "muted" },
-  { kind: "cost", title: "Getting more expensive", tone: "amber" },
-  { kind: "scale", title: "Room to scale", tone: "green" },
+// Section headings, in display order. hint: what the section means and what
+// to check, said once under the heading so each line can be just the numbers.
+export const BRIEF_SECTIONS: Array<{ kind: BriefItemKind; title: string; hint: string; tone: "red" | "amber" | "green" | "muted" }> = [
+  { kind: "tracking", title: "Check conversion tracking", hint: "Spending, with no Google conversion in 30 days and no CallRail linked.", tone: "red" },
+  { kind: "spend_drop", title: "Spent far less than usual yesterday", hint: "Check billing, disapprovals and paused campaigns.", tone: "red" },
+  { kind: "spend_up", title: "Spent far more than usual yesterday", hint: "Check for a budget change or a new broad-match keyword.", tone: "red" },
+  { kind: "negative", title: "Search terms to add as negatives", hint: `Each spent ${BRIEF.pauseMultiple}× the account's cost per lead this week with no conversion.`, tone: "amber" },
+  { kind: "campaign", title: "Campaigns with no conversions this week", hint: `Each spent ${BRIEF.pauseMultiple}× the account's cost per lead with no Google conversion. Worth a look.`, tone: "muted" },
+  { kind: "cost", title: "Cost per lead going up", hint: `Up ${Math.round(BRIEF.costRiseShare * 100)}% or more on last week.`, tone: "amber" },
+  { kind: "scale", title: "Room to scale", hint: "Budget is holding these back, and they sign cases at or below the other accounts' cost.", tone: "green" },
 ];
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
@@ -141,9 +143,9 @@ export function buildBrief(i: BriefInputs): AccountBrief {
   // 2. Spend against the account's usual day.
   if (i.spendUsual >= BRIEF.dropMinUsual && i.spendYesterday <= i.spendUsual * BRIEF.dropShare) {
     items.push({
-      kind: "spend",
+      kind: "spend_drop",
       text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — check billing, disapprovals or a paused campaign.`,
-      short: `${usd(i.spendYesterday)} yesterday, usually ${usd(i.spendUsual)} — billing, disapprovals or a paused campaign?`,
+      short: `${usd(i.spendYesterday)}, usually ${usd(i.spendUsual)}/day`,
       dollars: i.spendUsual - i.spendYesterday,
     });
   } else if (
@@ -152,9 +154,9 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     i.spendYesterday - i.spendUsual >= BRIEF.spikeMinDollars
   ) {
     items.push({
-      kind: "spend",
-      text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — a budget change or a broad new match?`,
-      short: `${usd(i.spendYesterday)} yesterday, usually ${usd(i.spendUsual)} — budget change or a broad new match?`,
+      kind: "spend_up",
+      text: `Spent ${usd(i.spendYesterday)} yesterday against a usual ${usd(i.spendUsual)}/day — a budget change or a new broad-match keyword?`,
+      short: `${usd(i.spendYesterday)}, usually ${usd(i.spendUsual)}/day`,
       dollars: i.spendYesterday - i.spendUsual,
     });
   }
@@ -171,7 +173,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
       items.push({
         kind: "negative",
         text: `“${t.name}” (${t.context}) — ${usd(t.cost)} this week, ${plural(t.clicks, "click")}, no conversions; your cost per lead is ${usd(baseline)}.`,
-        short: `“${t.name}” — ${usd(t.cost)}, ${plural(t.clicks, "click")}, no conversions (cost per lead ${usd(baseline)})`,
+        short: `“${t.name}” — ${usd(t.cost)} on ${plural(t.clicks, "click")}; cost per lead is ${usd(baseline)}`,
         dollars: t.cost,
       });
     }
@@ -179,7 +181,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
       items.push({
         kind: "campaign",
         text: `${c.name} (${c.context}) — ${usd(c.cost)} this week, ${plural(c.clicks, "click")}, no Google conversions.`,
-        short: `${c.name} — ${usd(c.cost)}, ${plural(c.clicks, "click")}, no conversions`,
+        short: `${c.name} — ${usd(c.cost)} on ${plural(c.clicks, "click")}`,
         dollars: c.cost,
       });
     }
@@ -215,7 +217,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
   // 6. Scale — never alongside a tracking gap: it can't be read straight.
   if (i.scale && !trackingGap) items.push({ kind: "scale", text: i.scale, short: i.scale, dollars: 0 });
 
-  const urgency = items.some((x) => x.kind === "tracking" || x.kind === "spend") ? 0 : items.some((x) => x.kind !== "scale") ? 1 : items.length ? 2 : 3;
+  const urgency = items.some((x) => x.kind === "tracking" || x.kind === "spend_drop" || x.kind === "spend_up") ? 0 : items.some((x) => x.kind !== "scale") ? 1 : items.length ? 2 : 3;
   return {
     clientId: i.clientId,
     name: i.name,

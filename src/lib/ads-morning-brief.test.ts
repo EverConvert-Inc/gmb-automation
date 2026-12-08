@@ -60,11 +60,11 @@ describe("the screenshot cases", () => {
 describe("spend against the usual day", () => {
   it("flags a stop", () => {
     const b = buildBrief(base({ spendYesterday: 12, spendUsual: 150 }));
-    expect(b.items[0]).toMatchObject({ kind: "spend" });
+    expect(b.items[0]).toMatchObject({ kind: "spend_drop" });
     expect(b.items[0].text).toBe("Spent $12 yesterday against a usual $150/day — check billing, disapprovals or a paused campaign.");
   });
   it("flags a spike", () => {
-    expect(kinds(buildBrief(base({ spendYesterday: 520, spendUsual: 150 })))).toEqual(["spend"]);
+    expect(kinds(buildBrief(base({ spendYesterday: 520, spendUsual: 150 })))).toEqual(["spend_up"]);
   });
   it("ignores normal days and tiny accounts", () => {
     expect(kinds(buildBrief(base({ spendYesterday: 260, spendUsual: 280 })))).toEqual([]);

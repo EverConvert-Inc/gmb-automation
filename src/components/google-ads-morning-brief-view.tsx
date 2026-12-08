@@ -125,7 +125,7 @@ export function GoogleAdsMorningBriefView({ b, headlineRounds = {} }: { b: Morni
             spending with no conversion in 30 days and no CallRail linked.
           </li>
           <li>
-            Spend changed: yesterday at or below {Math.round(BRIEF.dropShare * 100)}% of the account&apos;s usual day, or
+            Spent far less / far more than usual: yesterday at or below {Math.round(BRIEF.dropShare * 100)}% of the account&apos;s usual day, or
             {" "}{BRIEF.spikeMultiple}×+ above it (and ${BRIEF.spikeMinDollars}+ more).
           </li>
           <li>

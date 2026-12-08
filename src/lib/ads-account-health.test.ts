@@ -276,7 +276,7 @@ describe("triage", () => {
     const r = t({ budgetLost: 0.52, signed: cheap });
     expect(r.tier).toBe("ok");
     expect(r.opportunity).toBe(
-      "Budget-limited (52% of Search impressions lost to budget) while CallRail shows cases signing at about $2,100 each.",
+      "Losing 52% of Search impressions to budget; cases sign at about $2,100 each.",
     );
     expect(t({ budgetLost: 0.52 }).opportunity).toBeNull(); // $5,000 a case is above typical
     expect(t({ budgetLost: 0.52, signed: cheap, conversions: 100, junkConversions: 90 }).opportunity).toBeNull();

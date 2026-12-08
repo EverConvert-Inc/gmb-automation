@@ -38,16 +38,22 @@ describe("briefToSlack", () => {
   it("groups by what to do, one short line per account, quiet ones only counted", () => {
     // Titled by the morning it's sent; the day it reports is named.
     expect(json).toContain("Google Ads morning brief · Thu, Dec 3");
-    expect(json).toContain("*Spent Wed, Dec 2*\\n$580");
-    expect(json).toContain("*Last 7 days (Nov 26 – Dec 2)*\\n$4,000");
-    expect(json).toContain("*First-time calls*\\n18");
-    expect(json).toContain("*Opportunities*\\n4 · $1,000 each");
-    expect(json).toContain("*Signed*\\n2 · $2,000 each");
-    expect(json).toContain("*Add as negatives*");
-    expect(json).toContain("<https://gmb-automation.vercel.app/ads/overview?account=Atlanta|Atlanta>  “free lawyer” — $500");
+    expect(json).toContain("*Yesterday (Wed, Dec 2):* $580 spent");
+    expect(json).toContain(
+      "*Last 7 days (Nov 26 – Dec 2):* $4,000 spent · 18 first-time calls · 4 opportunities ($1,000 each) · 2 signed ($2,000 each)",
+    );
+    expect(json).toContain("*Search terms to add as negatives*\\n_Each spent 2× the account's cost per lead");
+    expect(json).toContain("<https://gmb-automation.vercel.app/ads/overview?account=Atlanta|Atlanta>  “free lawyer” — $500 on 9 clicks");
     expect(json).not.toContain("Quiet Co");
-    expect(json).toContain("1 of 2 accounts flagged · 1 quiet");
-    expect(json).toContain("https://gmb-automation.vercel.app/ads/brief|Open the brief");
+    expect(json).toContain("1 other account: nothing unusual");
+    expect(json).toContain("https://gmb-automation.vercel.app/ads/brief|Open the full brief");
+  });
+
+  it("leaves opportunities out until counted, and says no signed cases yet rather than 0", () => {
+    const early = { ...b, totals: { ...b.totals, opps7: null, signed7: 0 } };
+    const j = JSON.stringify(briefToSlack(early, "https://x"));
+    expect(j).toContain("$4,000 spent · 18 first-time calls · no signed cases yet");
+    expect(j).not.toContain("pportunit");
   });
 
   it("escapes Slack control characters in names", () => {

@@ -462,7 +462,7 @@ export function triage(i: TriageInputs, portfolio: Portfolio): Triage {
     portfolio.costPerSigned !== null &&
     own <= portfolio.costPerSigned
   ) {
-    opportunity = `Budget-limited (${pct0(i.budgetLost)} of Search impressions lost to budget) while CallRail shows cases signing at about ${usd0(own)} each.`;
+    opportunity = `Losing ${pct0(i.budgetLost)} of Search impressions to budget; cases sign at about ${usd0(own)} each.`;
   }
 
   let note: string | null = null;
