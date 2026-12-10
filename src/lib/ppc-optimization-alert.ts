@@ -7,7 +7,7 @@ import {
   ppcOptimizationAlertRecipients,
 } from "./db/schema";
 import { decryptString } from "./crypto";
-import { getCustomer } from "./google-ads";
+import { getCustomer, localServicesPmaxCampaignIdsOrEmpty } from "./google-ads";
 
 const DEFAULT_APP_URL = "https://gmb-automation.vercel.app";
 const SCORE_THRESHOLD = 0.8;
@@ -62,15 +62,20 @@ export async function getFlaggedCampaigns(): Promise<FlaggedCampaign[]> {
       // pattern doesn't apply here.
       const customer = getCustomer(refreshToken, client.googleAdsCustomerId, client.googleAdsLoginCustomerId);
 
-      const rows = await customer.query(`
+      const [lsaPmaxIds, rows] = await Promise.all([
+        localServicesPmaxCampaignIdsOrEmpty(customer, `optimization alert ${client.googleAdsCustomerId}`),
+        customer.query(`
         SELECT campaign.id, campaign.name, campaign.status, campaign.optimization_score, metrics.optimization_score_url
         FROM campaign
         WHERE campaign.advertising_channel_type != 'LOCAL_SERVICES'
           AND campaign.status = 'ENABLED'
-      `);
+      `),
+      ]);
 
       for (const r of rows) {
         const campaign = (r as { campaign?: Record<string, unknown> }).campaign ?? {};
+        // LSA migrated to Performance Max is still LSA — not alerted on.
+        if (lsaPmaxIds.has(String(campaign.id ?? ""))) continue;
         const metrics = (r as { metrics?: Record<string, unknown> }).metrics ?? {};
         const score = campaign.optimization_score;
         if (score === null || score === undefined) continue; // unscored, not "0%"

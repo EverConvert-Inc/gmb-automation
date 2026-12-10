@@ -102,6 +102,15 @@ matched campaign's `advertising_channel_type` decides the channel
 (`PERFORMANCE_MAX` → "PMax", anything else ad-driven → "PPC"), overriding tracker-name
 classification. A non-match falls back to tracker-name classification.
 
+**LSA → Performance Max migration**: Google moves an LSA account by creating a new
+"Pay-per-lead-PMax-…" campaign (`PERFORMANCE_MAX` with
+`pmax_campaign_settings.local_services_enabled = true`) in the *same* customer account,
+beside the old `LOCAL_SERVICES` campaign (which shows Paused but can keep carrying
+cost). Every channel type read from Google goes through `campaignChannel()` in
+`google-ads.ts`, which reports a migrated campaign as `LOCAL_SERVICES` — so LSA cost
+counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
+`advertising_channel_type` directly for an LSA/PMax decision.
+
 **Durable invariants worth knowing before touching this code:**
 
 - `campaign.status` in GAQL reflects the campaign's *current* status, not its status on

@@ -120,6 +120,9 @@ type DayBucket = {
   // shape) or a per-channel object (keyed "LSA"/"GMB").
   firstTimeCalls: unknown;
   adsFetched: boolean;
+  // False when the cost pull can't be trusted this run (see the
+  // costLooksMissing check below) — the upsert then leaves stored cost alone.
+  costFetched: boolean;
   callrailFetched: boolean;
 };
 
@@ -137,6 +140,7 @@ function emptyBucket(date: string): DayBucket {
     rollupCounts: { real: 0, junk: 0, unclassified: 0 },
     firstTimeCalls: 0,
     adsFetched: false,
+    costFetched: false,
     callrailFetched: false,
   };
 }
@@ -777,6 +781,9 @@ export async function syncLsaForClient(
 
   let adsJobId: string | null = null;
   let adsError: string | null = null;
+  // Non-fatal Google Ads problem to keep on the client row (see
+  // costLooksMissing) — CallRail's success path must not clear it.
+  let adsWarning: string | null = null;
   // Triggers on googleAdsCustomerId alone — a customer id set without a
   // linked OAuth credential is a real misconfiguration (e.g. the operator
   // typed a customer id but the OAuth attach step never completed), not a
@@ -836,15 +843,34 @@ export async function syncLsaForClient(
         b.statusBreakdown = r.statusBreakdown;
         b.adsFetched = true;
       }
-      for (const r of costRows) {
-        const b = bucket(r.date);
-        b.costMicros = r.costMicros;
-        b.adsFetched = true;
+      // An account Google has migrated from Local Services to Performance
+      // Max has no LOCAL_SERVICES campaign left, so the cost pull returns
+      // zero rows with no error while leads keep coming. Writing that as $0
+      // would wipe real stored cost on every re-pulled day. No cost rows at
+      // all against charged leads in the same window is never a real $0 —
+      // keep stored cost and surface it on the client instead.
+      const chargedInWindow = leadRows.reduce((a, r) => a + r.chargedCount, 0);
+      const costLooksMissing = costRows.length === 0 && chargedInWindow > 0;
+      if (costLooksMissing) {
+        console.error(
+          `[lsa-sync] no LOCAL_SERVICES cost rows for ${client.name} (${lsaClientId}) ${opts.fromDate}..${opts.toDate} despite ${chargedInWindow} charged leads — stored cost left unchanged (account may have migrated to Performance Max)`,
+        );
+      } else {
+        for (const b of byDate.values()) b.costFetched = true;
+        for (const r of costRows) {
+          const b = bucket(r.date);
+          b.costMicros = r.costMicros;
+          b.adsFetched = true;
+          b.costFetched = true;
+        }
       }
 
+      if (costLooksMissing) {
+        adsWarning = `Google Ads returned no Local Services cost for ${opts.fromDate} to ${opts.toDate} despite ${chargedInWindow} charged leads; cost was not updated. The account may have moved to Performance Max.`;
+      }
       await db
         .update(lsaClients)
-        .set({ lastAdsSyncAt: new Date(), lastSyncError: null })
+        .set({ lastAdsSyncAt: new Date(), lastSyncError: adsWarning })
         .where(eq(lsaClients.id, lsaClientId));
       await finishJob(adsJobId, "completed", null);
     } catch (err) {
@@ -1069,7 +1095,7 @@ export async function syncLsaForClient(
 
       await db
         .update(lsaClients)
-        .set({ lastCallrailSyncAt: new Date(), lastSyncError: null })
+        .set({ lastCallrailSyncAt: new Date(), lastSyncError: adsError ?? adsWarning })
         .where(eq(lsaClients.id, lsaClientId));
       await finishJob(callrailJobId, "completed", null);
     } catch (err) {
@@ -1092,7 +1118,7 @@ export async function syncLsaForClient(
       updateSet.bookingCount = row.bookingCount;
       updateSet.chargedCount = row.chargedCount;
       updateSet.leadStatusBreakdown = row.statusBreakdown;
-      updateSet.costMicros = row.costMicros;
+      if (row.costFetched) updateSet.costMicros = row.costMicros;
     }
     if (row.callrailFetched) {
       updateSet.signedCases = row.signedCases;

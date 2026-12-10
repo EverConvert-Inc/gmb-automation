@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { syncAllLsaClients, yesterdayIso } from "@/lib/lsa-sync";
+import { daysAgoIso, syncAllLsaClients, yesterdayIso } from "@/lib/lsa-sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -12,6 +12,7 @@ function checkCronAuth(req: Request): boolean {
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SCHEDULED_REPULL_DAYS = 7;
 
 export async function GET(req: Request) {
   if (!checkCronAuth(req)) {
@@ -41,11 +42,16 @@ export async function GET(req: Request) {
     return NextResponse.json({ from: fromParam, to: toParam, ...result });
   }
 
-  const date = yesterdayIso();
+  // The last 7 days, not only yesterday: Google keeps revising LSA cost
+  // after the day (checked live: one client's day went $426.50 → $1,347.96
+  // later with the same single charged lead), and intake tags Signed days
+  // after the call. Every write here is an upsert, so re-pulling is safe.
+  const from = daysAgoIso(SCHEDULED_REPULL_DAYS);
+  const to = yesterdayIso();
   const result = await syncAllLsaClients({
-    fromDate: date,
-    toDate: date,
+    fromDate: from,
+    toDate: to,
     triggeredBy: "scheduled",
   });
-  return NextResponse.json({ date, ...result });
+  return NextResponse.json({ from, to, ...result });
 }

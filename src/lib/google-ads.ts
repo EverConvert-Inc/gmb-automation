@@ -252,7 +252,9 @@ export async function pullDailyMetrics(
   loginCustomerId?: string | null,
 ): Promise<AdsDailyMetricsRow[]> {
   const customer = getCustomer(refreshToken, customerId, loginCustomerId);
-  const rows = await customer.query(`
+  const [lsaPmaxIds, rows] = await Promise.all([
+    localServicesPmaxCampaignIdsOrEmpty(customer, `daily metrics ${customerId}`),
+    customer.query(`
     SELECT
       campaign.id,
       campaign.name,
@@ -268,7 +270,8 @@ export async function pullDailyMetrics(
     FROM campaign
     WHERE segments.date BETWEEN '${fromDate}' AND '${toDate}'
     ORDER BY segments.date
-  `);
+  `),
+  ]);
 
   return rows.map((r) => {
     const campaign = r.campaign ?? {};
@@ -278,10 +281,8 @@ export async function pullDailyMetrics(
       typeof campaign.status === "number"
         ? enums.CampaignStatus[campaign.status]
         : String(campaign.status ?? "");
-    const channelType =
-      typeof campaign.advertising_channel_type === "number"
-        ? enums.AdvertisingChannelType[campaign.advertising_channel_type]
-        : String(campaign.advertising_channel_type ?? "");
+    // A migrated LSA campaign reads as LOCAL_SERVICES — see campaignChannel.
+    const channelType = campaignChannel(campaign.advertising_channel_type, campaign.id, lsaPmaxIds);
     return {
       campaignId: String(campaign.id ?? ""),
       campaignName: String(campaign.name ?? ""),
@@ -303,7 +304,12 @@ export type LsaCostDailyRow = {
   costMicros: bigint;
 };
 
-// Pulls daily cost across every LOCAL_SERVICES campaign on the account,
+// Pulls daily cost across every Local Services campaign on the account —
+// LOCAL_SERVICES ones and those Google has migrated to Performance Max (see
+// campaignChannel). A regular Performance Max or Search campaign in the same
+// account is never counted. Throws if the migrated-campaign lookup fails:
+// guessing there would either drop migrated cost or add PPC spend.
+//
 // summed per day (lsa_leads_daily is one row per client per date, not per
 // campaign — mirrors pullDailyMetrics's date-window pattern but collapses
 // campaigns since the LSA report doesn't break out cost by campaign).
@@ -321,15 +327,22 @@ export async function pullLocalServicesCost(
   toDate: string,
 ): Promise<LsaCostDailyRow[]> {
   const customer = getCustomer(refreshToken, customerId, loginCustomerId);
-  const rows = await customer.query(`
+  const [lsaPmaxIds, rows] = await Promise.all([
+    localServicesPmaxCampaignIds(customer),
+    customer.query(`
     SELECT campaign.id, campaign.advertising_channel_type, segments.date, metrics.cost_micros
     FROM campaign
-    WHERE campaign.advertising_channel_type = 'LOCAL_SERVICES'
+    WHERE campaign.advertising_channel_type IN ('LOCAL_SERVICES', 'PERFORMANCE_MAX')
       AND segments.date BETWEEN '${fromDate}' AND '${toDate}'
-  `);
+  `),
+  ]);
 
   const byDate = new Map<string, bigint>();
   for (const r of rows) {
+    const campaign = r.campaign ?? {};
+    if (campaignChannel(campaign.advertising_channel_type, campaign.id, lsaPmaxIds) !== LOCAL_SERVICES_CHANNEL) {
+      continue;
+    }
     const segments = r.segments ?? {};
     const metrics = r.metrics ?? {};
     const date = String(segments.date ?? "");
@@ -464,21 +477,29 @@ export async function pullLocalServiceCriteria(
   loginCustomerId: string | undefined,
 ): Promise<LocalServiceCriterionRow[]> {
   const customer = getCustomer(refreshToken, customerId, loginCustomerId);
-  const rows = await customer.query(`
+  const [lsaPmaxIds, rows] = await Promise.all([
+    localServicesPmaxCampaignIds(customer),
+    customer.query(`
     SELECT
       campaign.id,
       campaign.name,
+      campaign.advertising_channel_type,
       campaign_criterion.criterion_id,
       campaign_criterion.status,
       campaign_criterion.negative,
       campaign_criterion.local_service_id.service_id
     FROM campaign_criterion
-    WHERE campaign.advertising_channel_type = 'LOCAL_SERVICES'
-  `);
+    WHERE campaign.advertising_channel_type IN ('LOCAL_SERVICES', 'PERFORMANCE_MAX')
+  `),
+  ]);
 
   const out: LocalServiceCriterionRow[] = [];
   for (const r of rows) {
     const campaign = r.campaign ?? {};
+    // Local Services campaigns only, migrated ones included (campaignChannel).
+    if (campaignChannel(campaign.advertising_channel_type, campaign.id, lsaPmaxIds) !== LOCAL_SERVICES_CHANNEL) {
+      continue;
+    }
     const criterion = (r as {
       campaign_criterion?: {
         criterion_id?: string | number | null;
@@ -545,6 +566,75 @@ function decodeAdvertisingChannelType(raw: unknown): string {
   return enumMap?.[raw] ?? String(raw);
 }
 
+// ---------------------------------------------------------------------------
+// Local Services campaigns, before and after Google's move to Performance Max
+// ---------------------------------------------------------------------------
+//
+// Google is migrating Local Services Ads into Google Ads: a campaign with
+// advertising_channel_type LOCAL_SERVICES becomes PERFORMANCE_MAX with
+// campaign.pmax_campaign_settings.local_services_enabled = true. It is still
+// the same pay-per-lead LSA product, and this codebase decides "is this LSA?"
+// by channel type everywhere (LSA cost/criteria pulls, PPC's LSA exclusions,
+// call_view PMax matching, campaign standards). So every channel type read
+// from Google goes through campaignChannel(), which reports a migrated
+// campaign as LOCAL_SERVICES — downstream code behaves exactly as it did
+// before the migration, and a migrated LSA campaign is never mistaken for a
+// regular Performance Max campaign.
+//
+// The flag is read with its own small FROM campaign query (the same shape a
+// live diagnostic already ran) rather than added to the bigger metric /
+// call_view queries, so a rejection can't take those down with it.
+export const LOCAL_SERVICES_CHANNEL = "LOCAL_SERVICES";
+
+export async function localServicesPmaxCampaignIds(customer: Customer): Promise<Set<string>> {
+  const rows = await customer.query(`
+    SELECT campaign.id, campaign.pmax_campaign_settings.local_services_enabled
+    FROM campaign
+    WHERE campaign.advertising_channel_type = 'PERFORMANCE_MAX'
+  `);
+  const ids = new Set<string>();
+  for (const r of rows) {
+    const c = (r.campaign ?? {}) as {
+      id?: string | number | null;
+      pmax_campaign_settings?: { local_services_enabled?: boolean | null } | null;
+    };
+    if (c.pmax_campaign_settings?.local_services_enabled === true && c.id != null) {
+      ids.add(String(c.id));
+    }
+  }
+  return ids;
+}
+
+// For PPC-side callers: a failed lookup falls back to no migrated campaigns
+// (today's behavior) instead of failing the whole PPC pull. Logged so it
+// isn't silent. LSA's own pulls call localServicesPmaxCampaignIds directly
+// and let it throw — there the lookup decides what cost is.
+export async function localServicesPmaxCampaignIdsOrEmpty(
+  customer: Customer,
+  context: string,
+): Promise<Set<string>> {
+  try {
+    return await localServicesPmaxCampaignIds(customer);
+  } catch (err) {
+    console.error(
+      `[google-ads] could not read migrated Local Services campaigns (${context}); treating none as migrated:`,
+      err instanceof Error ? err.message : JSON.stringify(err),
+    );
+    return new Set();
+  }
+}
+
+export function campaignChannel(
+  rawChannelType: unknown,
+  campaignId: unknown,
+  localServicesPmaxIds: ReadonlySet<string>,
+): string {
+  const channel = decodeAdvertisingChannelType(rawChannelType);
+  return channel === "PERFORMANCE_MAX" && localServicesPmaxIds.has(String(campaignId ?? ""))
+    ? LOCAL_SERVICES_CHANNEL
+    : channel;
+}
+
 // Pulls Google Ads' call_view resource — calls placed via a call
 // extension/call-only ad — for cross-referencing against CallRail calls to
 // determine ad-driven vs organic (see callrail.ts). Confirmed live against
@@ -582,7 +672,9 @@ export async function pullCallViewRows(
   loginCustomerId?: string | null,
 ): Promise<CallViewRow[]> {
   const customer = getCustomer(refreshToken, customerId, loginCustomerId);
-  const rows = await customer.query(`
+  const [lsaPmaxIds, rows] = await Promise.all([
+    localServicesPmaxCampaignIdsOrEmpty(customer, `call_view ${customerId}`),
+    customer.query(`
     SELECT
       call_view.start_call_date_time,
       call_view.call_duration_seconds,
@@ -595,7 +687,8 @@ export async function pullCallViewRows(
     FROM call_view
     ORDER BY call_view.start_call_date_time DESC
     LIMIT 1000
-  `);
+  `),
+  ]);
 
   // The LIMIT above has no detection today for when a client's call_view
   // volume actually exceeds it — a hit here means older in-window rows
@@ -619,8 +712,12 @@ export async function pullCallViewRows(
       callTrackingDisplayLocation: decodeCallTrackingDisplayLocation(
         callView.call_tracking_display_location,
       ),
-      campaignAdvertisingChannelType: decodeAdvertisingChannelType(
+      // A migrated LSA campaign reads as LOCAL_SERVICES, so its calls are
+      // never credited to PMax — see campaignChannel.
+      campaignAdvertisingChannelType: campaignChannel(
         campaign.advertising_channel_type,
+        campaign.id,
+        lsaPmaxIds,
       ),
     };
   });

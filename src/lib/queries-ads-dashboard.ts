@@ -9,7 +9,7 @@ import {
   ppcSearchTermsDaily,
 } from "./db/schema";
 import { decryptString } from "./crypto";
-import { getCustomer } from "./google-ads";
+import { campaignChannel, getCustomer, localServicesPmaxCampaignIdsOrEmpty } from "./google-ads";
 import { auditConversionActions, type AuditActionInput } from "./ads-conversion-audit";
 import { eachIsoDate, type WindowCoverage } from "./ads-dashboard-compare";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
@@ -550,11 +550,12 @@ export async function getConversionAudit(
     const customer = await liveCustomer(clientId);
     const byAction = (r: Range) =>
       customer.query(`
-        SELECT campaign.advertising_channel_type, segments.conversion_action,
+        SELECT campaign.id, campaign.advertising_channel_type, segments.conversion_action,
                segments.conversion_action_name, metrics.conversions, metrics.all_conversions
         FROM campaign
         WHERE segments.date BETWEEN '${r.from}' AND '${r.to}'`) as Promise<GaqlRow[]>;
-    const [actionRows, current, previous] = await Promise.all([
+    const [lsaPmaxIds, actionRows, current, previous] = await Promise.all([
+      localServicesPmaxCampaignIdsOrEmpty(customer, `conversion audit ${clientId}`),
       customer.query(`
         SELECT conversion_action.id, conversion_action.name, conversion_action.status,
                conversion_action.type, conversion_action.category, conversion_action.origin,
@@ -617,7 +618,7 @@ export async function getConversionAudit(
       a.conversions += conv;
       a.allConversions += Number(r.metrics?.all_conversions ?? 0);
       if (conv > 0) {
-        const channel = enumName("AdvertisingChannelType", r.campaign?.advertising_channel_type);
+        const channel = campaignChannel(r.campaign?.advertising_channel_type, r.campaign?.id, lsaPmaxIds);
         a.byChannel[channel] = (a.byChannel[channel] ?? 0) + conv;
       }
     }
@@ -985,7 +986,8 @@ export async function getCampaignPacing(
   const daysElapsed = Number(through.slice(8, 10));
   const runDays = runFrom ? Math.round((Date.parse(through) - Date.parse(runFrom)) / 86_400_000) + 1 : 0;
 
-  const [budgetRows, spendRows] = await Promise.all([
+  const [lsaPmaxIds, budgetRows, spendRows] = await Promise.all([
+    localServicesPmaxCampaignIdsOrEmpty(customer, `pacing ${clientId}`),
     customer.query(`
       SELECT campaign.id, campaign.name, campaign.status, campaign.serving_status,
              campaign.advertising_channel_type,
@@ -1042,7 +1044,7 @@ export async function getCampaignPacing(
     g.campaigns.push({
       campaignId: id,
       name: String(c.name ?? ""),
-      type: enumName("AdvertisingChannelType", c.advertising_channel_type),
+      type: campaignChannel(c.advertising_channel_type, id, lsaPmaxIds),
       status,
       servingStatus,
       spend,
@@ -1179,7 +1181,8 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
     (err: unknown) => ({ rows: [] as GaqlRow[], error: stringifyError(err) }),
   );
 
-  const [rows, accountRows, aiMax, channelRead] = await Promise.all([
+  const [lsaPmaxIds, rows, accountRows, aiMax, channelRead] = await Promise.all([
+    localServicesPmaxCampaignIdsOrEmpty(customer, `campaign settings ${clientId}`),
     customer.query(`
       SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
              campaign.bidding_strategy_type, campaign.bidding_strategy,
@@ -1232,7 +1235,8 @@ export async function getAccountCampaignSettings(clientId: string): Promise<Acco
     const b = (r.campaign_budget ?? {}) as Record<string, unknown>;
     const period = enumName("BudgetPeriod", b.period);
     const id = String(c.id ?? "");
-    const type = enumName("AdvertisingChannelType", c.advertising_channel_type);
+    // A migrated LSA campaign is judged as LSA, never against PMax standards.
+    const type = campaignChannel(c.advertising_channel_type, id, lsaPmaxIds);
     const biddingRaw = enumName("BiddingStrategyType", c.bidding_strategy_type);
     const tracking = effectiveTracking(c.tracking_url_template, accountTemplate);
     const suffix = effectiveTracking(c.final_url_suffix, accountSuffix);
