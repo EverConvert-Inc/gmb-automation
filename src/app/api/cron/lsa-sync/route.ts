@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { daysAgoIso, syncAllLsaClients, yesterdayIso } from "@/lib/lsa-sync";
+import { firstOfMonthIsoEastern } from "@/lib/date-utils";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -12,7 +13,7 @@ function checkCronAuth(req: Request): boolean {
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const SCHEDULED_REPULL_DAYS = 7;
+const MIN_REPULL_DAYS = 7;
 
 export async function GET(req: Request) {
   if (!checkCronAuth(req)) {
@@ -42,11 +43,16 @@ export async function GET(req: Request) {
     return NextResponse.json({ from: fromParam, to: toParam, ...result });
   }
 
-  // The last 7 days, not only yesterday: Google keeps revising LSA cost
-  // after the day (checked live: one client's day went $426.50 → $1,347.96
-  // later with the same single charged lead), and intake tags Signed days
-  // after the call. Every write here is an upsert, so re-pulling is safe.
-  const from = daysAgoIso(SCHEDULED_REPULL_DAYS);
+  // Month to date (and at least the last 7 days, so the first days of a
+  // month still catch late changes to the previous month's end), not only
+  // yesterday: Google revises LSA cost after the day (seen live 10 and 17
+  // days later — one client's day went $426.50 → $1,347.96 with the same
+  // single charged lead), and intake tags Signed days after the call. This
+  // keeps what /lsa and the LSA email show by default fresh from Google.
+  // Every write here is an upsert, so re-pulling is safe.
+  const monthStart = firstOfMonthIsoEastern();
+  const lastWeek = daysAgoIso(MIN_REPULL_DAYS);
+  const from = monthStart < lastWeek ? monthStart : lastWeek;
   const to = yesterdayIso();
   const result = await syncAllLsaClients({
     fromDate: from,
