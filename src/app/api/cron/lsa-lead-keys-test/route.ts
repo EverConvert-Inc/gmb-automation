@@ -68,8 +68,8 @@ export async function GET(req: Request) {
           WHERE local_services_lead_conversation.event_date_time BETWEEN '${addDays(day, -1)} 00:00:00' AND '${addDays(day, 1)} 23:59:59'
         `)) as Array<{ local_services_lead_conversation?: Record<string, unknown> }>;
         const near = convs
-          .map((x) => x.local_services_lead_conversation ?? {})
-          .map((x) => ({ ...x, at: wallClockToDate(String(x.event_date_time ?? ""), tz)?.getTime() ?? NaN }))
+          .map((x): Record<string, unknown> => x.local_services_lead_conversation ?? {})
+          .map((x) => ({ ...x, at: wallClockToDate(String(x.event_date_time ?? ""), tz)?.getTime() ?? NaN }) as Record<string, unknown> & { at: number })
           .filter((x) => name(enums.LocalServicesLeadConversationType, x.conversation_channel) !== "PHONE_CALL" && Math.abs(x.at - firstIn) <= 15 * 60_000);
         const leadNames = [...new Set(near.map((x) => String(x.lead)))];
         const leads = leadNames.length
