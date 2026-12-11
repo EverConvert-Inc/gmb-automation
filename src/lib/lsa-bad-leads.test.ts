@@ -52,6 +52,17 @@ describe("matchCall", () => {
     expect(matchCall({ at: s(12), phone: "9195550100", lengthSec: 60 }, [a, b]).kind).toBe("check");
   });
 
+  it("gives the lead when several of the number's calls fit but all sit on one lead", () => {
+    const a = conv({ lead: lead("L1"), at: s(0) });
+    const b = conv({ lead: lead("L1"), at: s(5) });
+    expect(matchCall({ at: s(12), phone: "9195550100", lengthSec: 60 }, [a, b])).toMatchObject({ kind: "matched", lead: { id: "L1" }, gapSec: 7 });
+  });
+
+  it("says check by hand, with no ID, when Google's lead at that moment has no number", () => {
+    const m = matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), phone: null })]);
+    expect(m.kind).toBe("check");
+  });
+
   it("ignores message conversations and calls with no number", () => {
     expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })])).toEqual({ kind: "not_in_google" });
     expect(matchCall({ at: s(10), phone: null, lengthSec: 60 }, [conv({ lead: lead("L1") })])).toEqual({ kind: "no_number" });
@@ -75,6 +86,11 @@ describe("matchText", () => {
     const firm = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", consumer: false });
     const other = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", phone: "9195550199" });
     expect(matchText({ phone: "9195550100", inboundAt: [s(14)] }, [firm, other])).toEqual({ kind: "not_in_google" });
+  });
+
+  it("says check by hand, with no ID, when Google's message lead has no number", () => {
+    const m = matchText({ phone: "9195550100", inboundAt: [s(10)] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null })]);
+    expect(m.kind).toBe("check");
   });
 
   it("gives no ID when the number's messages sit on two leads", () => {

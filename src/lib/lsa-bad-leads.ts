@@ -99,28 +99,43 @@ const within = (x: number, r: { min: number; max: number }) => x >= r.min && x <
 // A CallRail call → the Google phone conversation it was.
 export function matchCall(call: { at: number; phone: string | null; lengthSec: number | null }, convs: Conversation[]): Match {
   if (!call.phone) return { kind: "no_number" };
-  const cands = convs
-    .filter((c) => c.channel === "PHONE_CALL" && c.phone === call.phone)
-    .map((c) => ({ c, gap: Math.round((call.at - c.at) / 1000) }))
-    .filter((x) => within(x.gap, CALL_GAP_SECONDS));
-  if (!cands.length) return { kind: "not_in_google" };
+  const near = (phone: string | null) =>
+    convs
+      .filter((c) => c.channel === "PHONE_CALL" && c.phone === phone)
+      .map((c) => ({ c, gap: Math.round((call.at - c.at) / 1000) }))
+      .filter((x) => within(x.gap, CALL_GAP_SECONDS));
+  const cands = near(call.phone);
+  if (!cands.length) {
+    return near(null).length
+      ? { kind: "check", reason: "Google has a call at this moment but no caller number on its lead to confirm" }
+      : { kind: "not_in_google" };
+  }
   const lengthDiff = (c: Conversation) => (c.lengthSec == null || call.lengthSec == null ? null : call.lengthSec - c.lengthSec);
   const good = cands.filter((x) => {
     const d = lengthDiff(x.c);
     return d === null || within(d, CALL_LENGTH_DIFF_SECONDS);
   });
-  if (good.length === 1) return { kind: "matched", lead: good[0].c.lead, gapSec: good[0].gap, lengthDiffSec: lengthDiff(good[0].c) };
   if (!good.length) return { kind: "check", reason: "same number and time in Google, but the call length doesn't agree" };
-  return { kind: "check", reason: `${good.length} Google calls from this number fit` };
+  // Several of the number's calls fit (a quick redial): certain only if they
+  // are all on one lead.
+  if (new Set(good.map((x) => x.c.lead.id)).size > 1) return { kind: "check", reason: `this number's calls sit on ${new Set(good.map((x) => x.c.lead.id)).size} Google leads` };
+  const best = good.reduce((m, x) => (Math.abs(x.gap) < Math.abs(m.gap) ? x : m));
+  return { kind: "matched", lead: best.c.lead, gapSec: best.gap, lengthDiffSec: lengthDiff(best.c) };
 }
 
 // A CallRail text conversation → the Google lead the customer messaged on.
 export function matchText(text: { phone: string | null; inboundAt: number[] }, convs: Conversation[]): Match {
   if (!text.phone) return { kind: "no_number" };
-  const hits = convs
-    .filter((c) => c.channel !== "PHONE_CALL" && c.consumer && c.phone === text.phone)
-    .flatMap((c) => text.inboundAt.map((at) => ({ c, gap: Math.round((at - c.at) / 1000) })).filter((x) => within(x.gap, TEXT_GAP_SECONDS)));
-  if (!hits.length) return { kind: "not_in_google" };
+  const near = (phone: string | null) =>
+    convs
+      .filter((c) => c.channel !== "PHONE_CALL" && c.consumer && c.phone === phone)
+      .flatMap((c) => text.inboundAt.map((at) => ({ c, gap: Math.round((at - c.at) / 1000) })).filter((x) => within(x.gap, TEXT_GAP_SECONDS)));
+  const hits = near(text.phone);
+  if (!hits.length) {
+    return near(null).length
+      ? { kind: "check", reason: "Google has a message at this moment but no caller number on its lead to confirm" }
+      : { kind: "not_in_google" };
+  }
   const leadIds = new Set(hits.map((h) => h.c.lead.id));
   if (leadIds.size > 1) return { kind: "check", reason: `messages from this number sit on ${leadIds.size} Google leads` };
   const best = hits.reduce((m, h) => (Math.abs(h.gap) < Math.abs(m.gap) ? h : m));
