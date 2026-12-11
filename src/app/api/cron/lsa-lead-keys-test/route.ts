@@ -1,67 +1,84 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { lsaClients } from "@/lib/db/schema";
-import { matchesAnyFilter } from "@/lib/callrail";
-import { getBadLeadsReport } from "@/lib/lsa-bad-leads";
+import { lsaClients, oauthCredentials } from "@/lib/db/schema";
+import { decryptString } from "@/lib/crypto";
+import { getCustomer } from "@/lib/google-ads";
+import { addDays } from "@/lib/ads-account-health";
+import { wallClockToDate } from "@/lib/date-utils";
+import { stringifyError } from "@/lib/leads/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
 // TEMPORARY, READ-ONLY diagnostic — not in vercel.json, delete once checked.
-// Every call tagged "Bad Lead" across the whole CallRail account in the range,
-// compared to the export: which are left out, and why. ?from=&to=
+// For given CallRail call ids: which LSA client's Google account has a lead
+// call from that number at that moment. ?ids=CAL..,CAL..
 const BASE = process.env.CALLRAIL_API_BASE ?? "https://api.callrail.com";
-async function cr(path: string, params: Record<string, string> = {}) {
-  const u = new URL(`${BASE}${path}`);
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
-  const res = await fetch(u.toString(), { headers: { Authorization: `Token token="${process.env.CALLRAIL_API_KEY}"` } });
+async function cr(path: string) {
+  const res = await fetch(`${BASE}${path}`, { headers: { Authorization: `Token token="${process.env.CALLRAIL_API_KEY}"` } });
   if (!res.ok) throw new Error(`CallRail ${path} ${res.status}`);
   return res.json();
 }
+const d10 = (v: unknown) => {
+  const d = String(v ?? "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : null;
+};
 
 export async function GET(req: Request) {
   if (!process.env.CRON_SECRET || req.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  const url = new URL(req.url);
-  const from = url.searchParams.get("from") ?? "";
-  const to = url.searchParams.get("to") ?? "";
+  const ids = (new URL(req.url).searchParams.get("ids") ?? "").split(",").filter(Boolean);
   let account = process.env.CALLRAIL_ACCOUNT_ID;
   if (!account) account = ((await cr("/v3/a.json")) as { accounts?: Array<{ id: string }> }).accounts?.[0]?.id;
-
-  const all: Array<Record<string, unknown>> = [];
-  for (let page = 1; page <= 200; page += 1) {
-    const body = (await cr(`/v3/a/${account}/calls.json`, {
-      start_date: from, end_date: to, per_page: "250", page: String(page),
-      fields: "tags,source_name,direction,company_id,company_name,start_time",
-    })) as { calls?: Array<Record<string, unknown>>; total_pages?: number };
-    all.push(...(body.calls ?? []));
-    if (!body.total_pages || page >= body.total_pages) break;
-  }
-  const tagNames = (t: unknown) => (Array.isArray(t) ? t.map((x) => (typeof x === "string" ? x : String((x as { name?: unknown }).name ?? ""))) : []);
-  const bad = all.filter((c) => tagNames(c.tags).some((t) => t.trim().toLowerCase() === "bad lead"));
-
-  const report = await getBadLeadsReport(from, to);
-  const inFile = new Set(report.rows.filter((r) => r.kind === "Call").map((r) => r.callrailId));
-  const lsa = await db.query.lsaClients.findMany();
-
-  const missing = bad
-    .filter((c) => !inFile.has(String(c.id)))
-    .map((c) => {
-      const tracker = String(c.source_name ?? "");
-      const clientsOnCompany = lsa.filter((l) => l.callrailCompanyId === c.company_id);
-      const why =
-        c.direction !== "inbound"
-          ? `direction ${String(c.direction)}`
-          : !clientsOnCompany.length
-            ? "CallRail company not linked to any LSA client"
-            : !clientsOnCompany.some((l) => l.isActive)
-              ? `LSA client inactive: ${clientsOnCompany.map((l) => l.name).join(", ")}`
-              : !clientsOnCompany.some((l) => l.isActive && matchesAnyFilter(tracker.toLowerCase(), l.signedCaseNameFilters.map((f) => f.trim().toLowerCase()).filter(Boolean)))
-                ? `tracker not in the client's LSA filter (${clientsOnCompany.filter((l) => l.isActive).map((l) => `${l.name}: ${l.signedCaseNameFilters.join("/")}`).join("; ")})`
-                : "unknown";
-      return { company: c.company_name, tracker, at: c.start_time, direction: c.direction, tags: tagNames(c.tags), why };
-    });
-  return NextResponse.json({ accountCalls: all.length, badLeadCalls: bad.length, callsInFile: inFile.size, missing });
+  const calls = await Promise.all(
+    ids.map(async (id) => {
+      const c = (await cr(`/v3/a/${account}/calls/${id}.json?fields=source_name,company_name`)) as Record<string, unknown>;
+      return { id, tracker: c.source_name, company: c.company_name, at: Date.parse(String(c.start_time)), phone: d10(c.customer_phone_number), dur: c.duration };
+    }),
+  );
+  const clients = (await db.query.lsaClients.findMany({ where: eq(lsaClients.isActive, true) })).filter((c) => c.googleAdsCustomerId && c.googleAdsOauthTokenId);
+  const hits: Array<Record<string, unknown>> = [];
+  const errors: string[] = [];
+  const days = [...new Set(calls.map((c) => new Date(c.at).toISOString().slice(0, 10)))];
+  await Promise.all(
+    clients.map(async (cl) => {
+      try {
+        const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, cl.googleAdsOauthTokenId!) });
+        const customer = getCustomer(decryptString(cred!.refreshTokenEncrypted), cl.googleAdsCustomerId!, cl.loginCustomerId ?? undefined);
+        const tz = ((await customer.query(`SELECT customer.time_zone FROM customer`)) as Array<{ customer?: { time_zone?: string } }>)[0]?.customer?.time_zone ?? "America/New_York";
+        for (const day of days) {
+          const convs = (await customer.query(`
+            SELECT local_services_lead_conversation.lead, local_services_lead_conversation.event_date_time,
+                   local_services_lead_conversation.phone_call_details.call_duration_millis
+            FROM local_services_lead_conversation
+            WHERE local_services_lead_conversation.event_date_time BETWEEN '${addDays(day, -1)} 00:00:00' AND '${addDays(day, 1)} 23:59:59'
+          `)) as Array<{ local_services_lead_conversation?: Record<string, unknown> }>;
+          const names = [...new Set(convs.map((x) => String(x.local_services_lead_conversation?.lead ?? "")).filter(Boolean))];
+          if (!names.length) continue;
+          const leads = (await customer.query(`
+            SELECT local_services_lead.resource_name, local_services_lead.id, local_services_lead.contact_details
+            FROM local_services_lead WHERE local_services_lead.resource_name IN (${names.map((n) => `'${n}'`).join(",")})
+          `)) as Array<{ local_services_lead?: Record<string, unknown> }>;
+          const phoneOf = new Map(leads.map((l) => [String(l.local_services_lead?.resource_name), { id: l.local_services_lead?.id, phone: d10((l.local_services_lead?.contact_details as { phone_number?: unknown } | undefined)?.phone_number) }]));
+          for (const call of calls) {
+            for (const x of convs) {
+              const v = x.local_services_lead_conversation ?? {};
+              const lead = phoneOf.get(String(v.lead));
+              const at = wallClockToDate(String(v.event_date_time ?? ""), tz)?.getTime();
+              if (!lead || at == null || !call.phone || lead.phone !== call.phone) continue;
+              const gap = Math.round((call.at - at) / 1000);
+              if (gap < -15 || gap > 60) continue;
+              const ms = (v.phone_call_details as { call_duration_millis?: unknown } | undefined)?.call_duration_millis;
+              hits.push({ callId: call.id, tracker: call.tracker, client: cl.name, googleAccount: cl.googleAdsCustomerId, leadId: lead.id, gapSec: gap, callrailDur: call.dur, googleDur: ms == null ? null : Math.round(Number(ms) / 1000) });
+            }
+          }
+        }
+      } catch (e) {
+        errors.push(`${cl.name}: ${stringifyError(e).slice(0, 150)}`);
+      }
+    }),
+  );
+  return NextResponse.json({ calls: calls.map(({ phone: _p, ...c }) => ({ ...c, hasNumber: !!_p })), hits, errors });
 }
