@@ -38,23 +38,32 @@ export function todayIsoEastern(): string {
   return toIsoDateEastern(new Date());
 }
 
-// Reads back the wall clock an instant shows in Eastern, as if that wall
+// Reads back the wall clock an instant shows in a zone, as if that wall
 // clock were UTC. The difference from the real instant IS the zone's offset
-// at that moment, so EST/EDT is resolved from tzdata rather than assumed.
-const wallClockFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: ACCOUNT_TIMEZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
+// at that moment, so standard/daylight time is resolved from tzdata rather
+// than assumed.
+const wallClockFormatters = new Map<string, Intl.DateTimeFormat>();
+function wallClockFormatter(timeZone: string): Intl.DateTimeFormat {
+  let f = wallClockFormatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    wallClockFormatters.set(timeZone, f);
+  }
+  return f;
+}
 
-function easternOffsetMs(utcMillis: number): number {
+function zoneOffsetMs(utcMillis: number, timeZone: string): number {
   const p: Record<string, number> = {};
-  for (const { type, value } of wallClockFormatter.formatToParts(new Date(utcMillis))) {
+  for (const { type, value } of wallClockFormatter(timeZone).formatToParts(new Date(utcMillis))) {
     if (type !== "literal") p[type] = Number(value);
   }
   const asIfUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
@@ -78,14 +87,19 @@ function easternOffsetMs(utcMillis: number): number {
 // ambiguous (fall back) or nonexistent (spring forward); this resolves to
 // one deterministic answer rather than throwing, which is the right
 // trade-off for timestamps Google has already assigned.
-export function easternWallClockToDate(s: string): Date | null {
+export function wallClockToDate(s: string, timeZone: string): Date | null {
   const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
   const asIfUtc = Date.UTC(year, month - 1, day, hour, minute, second);
-  const firstGuess = asIfUtc - easternOffsetMs(asIfUtc);
-  const corrected = asIfUtc - easternOffsetMs(firstGuess);
+  const firstGuess = asIfUtc - zoneOffsetMs(asIfUtc, timeZone);
+  const corrected = asIfUtc - zoneOffsetMs(firstGuess, timeZone);
   return new Date(corrected);
+}
+
+// The Eastern case (every account this was first written for).
+export function easternWallClockToDate(s: string): Date | null {
+  return wallClockToDate(s, ACCOUNT_TIMEZONE);
 }
 
 export function yesterdayIsoEastern(): string {
