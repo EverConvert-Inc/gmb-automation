@@ -64,8 +64,16 @@ describe("matchCall", () => {
     expect(m.kind).toBe("check");
   });
 
+  it("says not in Google only when the number is on no Google lead within a day", () => {
+    const sameDayOtherTime = conv({ lead: lead("L1"), at: s(-3 * 3600) });
+    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [sameDayOtherTime]).kind).toBe("check");
+    const twoDaysAway = conv({ lead: lead("L1"), at: s(-2 * 86_400) });
+    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [twoDaysAway])).toEqual({ kind: "not_in_google" });
+  });
+
   it("ignores message conversations and calls with no number", () => {
-    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })])).toEqual({ kind: "not_in_google" });
+    // The number is on a Google lead (a message) the same day: not a call match, and not "not in Google".
+    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })]).kind).toBe("check");
     expect(matchCall({ at: s(10), phone: null, lengthSec: 60 }, [conv({ lead: lead("L1") })])).toEqual({ kind: "no_number" });
   });
 
@@ -73,7 +81,7 @@ describe("matchCall", () => {
     // A Central account's 9:00 is Eastern's 10:00: same instant, gap 10s.
     const m = matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), at: s(0) })]);
     expect(m.kind).toBe("matched");
-    expect(matchCall({ at: s(3610), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), at: s(0) })])).toEqual({ kind: "not_in_google" });
+    expect(matchCall({ at: s(3610), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), at: s(0) })]).kind).toBe("check");
   });
 });
 
@@ -86,7 +94,7 @@ describe("matchText", () => {
   it("ignores the firm's own messages and other numbers", () => {
     const firm = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", consumer: false });
     const other = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", phone: "9195550199" });
-    expect(matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(14)], inboundText: [] }, [firm, other])).toEqual({ kind: "not_in_google" });
+    expect(matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(14)], inboundText: [] }, [firm, other]).kind).not.toBe("matched");
   });
 
   it("says check by hand, with no ID, when Google's message lead has no number", () => {
@@ -156,6 +164,7 @@ describe("badLeadsCsv", () => {
     rows: [
       { ...base, callrailId: "CAL1", match: { kind: "matched" as const, lead: lead("4800001"), gapSec: 11, lengthDiffSec: 6, via: "number" as const } },
       { ...base, callrailId: "CAL2", match: { kind: "check" as const, reason: "2 Google calls from this number fit" } },
+      { ...base, callrailId: "CAL3", match: { kind: "not_in_google" as const } },
     ],
     errors: [{ client: "Beta Law", error: "CallRail 500" }],
   };
@@ -166,6 +175,8 @@ describe("badLeadsCsv", () => {
     expect(csv[1]).toBe("Acme Law,1234567890,4800001,2026-12-03 10:00:11,Call,(919) 555-0100,Yes");
     // No lead in Google: still in the file, with the number and time to find it.
     expect(csv[2]).toBe("Acme Law,1234567890,,2026-12-03 10:00:11,Call,(919) 555-0100,");
+    // On no Google lead within a day: says so in the Lead ID column.
+    expect(csv[3]).toBe("Acme Law,1234567890,Not in Google LSA — checked by API,2026-12-03 10:00:11,Call,(919) 555-0100,");
     expect(csv.join("\n")).not.toContain("Beta Law"); // failed clients go to the button, not Google's file
   });
 

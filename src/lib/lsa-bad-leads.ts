@@ -42,6 +42,9 @@ import { BAD_LEAD_COLUMNS, DEFAULT_BAD_LEAD_COLUMNS, type BadLeadColumnKey } fro
 export { BAD_LEAD_COLUMNS, DEFAULT_BAD_LEAD_COLUMNS, type BadLeadColumnKey };
 
 export const BAD_LEAD_TAG = "Bad Lead";
+// Written in the Lead ID column when the number is on no Google lead within a
+// day of the call or message (checked through the Google Ads API).
+export const NOT_IN_GOOGLE_NOTE = "Not in Google LSA — checked by API";
 // CallRail minus Google, seconds. Wider than what was seen, never wide enough
 // to reach a different call from the same number (the length check separates
 // a quick redial).
@@ -110,6 +113,16 @@ const enumName = (map: unknown, raw: unknown) =>
   typeof raw === "number" ? ((map as Record<number, string>)[raw] ?? String(raw)) : String(raw ?? "");
 const within = (x: number, r: { min: number; max: number }) => x >= r.min && x <= r.max;
 
+const DAY_MS = 86_400_000;
+// Nothing at this moment: "not in Google" only if the number is on no Google
+// lead within a day either (what the note in the file claims); otherwise the
+// number is in Google nearby and a person should look.
+function nothingAtThisMoment(phone: string, at: number, convs: Conversation[]): Match {
+  return convs.some((c) => c.phone === phone && Math.abs(at - c.at) <= DAY_MS)
+    ? { kind: "check", reason: "this number is on a Google lead within a day, but not at this moment" }
+    : { kind: "not_in_google" };
+}
+
 // A CallRail call → the Google phone conversation it was.
 export function matchCall(call: { at: number; phone: string | null; lengthSec: number | null }, convs: Conversation[]): Match {
   if (!call.phone) return { kind: "no_number" };
@@ -122,7 +135,7 @@ export function matchCall(call: { at: number; phone: string | null; lengthSec: n
   if (!cands.length) {
     return near(null).length
       ? { kind: "check", reason: "Google has a call at this moment but no caller number on its lead to confirm" }
-      : { kind: "not_in_google" };
+      : nothingAtThisMoment(call.phone, call.at, convs);
   }
   const lengthDiff = (c: Conversation) => (c.lengthSec == null || call.lengthSec == null ? null : call.lengthSec - c.lengthSec);
   const good = cands.filter((x) => {
@@ -182,9 +195,10 @@ export function matchText(
     }
   }
   if (!text.phone) return { kind: "no_number" };
-  return msgs.some((c) => c.phone === null && inWindow(c).length)
-    ? { kind: "check", reason: "Google has a message at this moment but neither the number nor the text confirms it" }
-    : { kind: "not_in_google" };
+  if (msgs.some((c) => c.phone === null && inWindow(c).length)) {
+    return { kind: "check", reason: "Google has a message at this moment but neither the number nor the text confirms it" };
+  }
+  return nothingAtThisMoment(text.phone, Math.min(...text.inboundAt), convs);
 }
 
 async function googleConversations(client: LsaClient, fromDate: string, toDate: string): Promise<Conversation[]> {
@@ -349,7 +363,7 @@ export function describeMatch(m: Match): string {
     case "no_number":
       return "No caller number in CallRail — no ID given";
     case "not_in_google":
-      return "Google has no call or message from this number at this time — no ID given";
+      return NOT_IN_GOOGLE_NOTE;
     case "check":
       return `Check by hand — ${m.reason}; no ID given`;
     case "no_google_account":
@@ -365,7 +379,7 @@ const yesNo = (b: boolean | undefined) => (b === undefined ? null : b ? "Yes" : 
 const COLUMN_VALUE: Record<BadLeadColumnKey, (r: BadLeadRow) => CsvCell> = {
   client: (r) => r.client,
   account: (r) => r.customerId,
-  lead_id: (r) => leadOf(r)?.id ?? null,
+  lead_id: (r) => leadOf(r)?.id ?? (r.match.kind === "not_in_google" ? NOT_IN_GOOGLE_NOTE : null),
   // When the call or message happened (CallRail's clock, the firm's local
   // time) — also what lets Google look up a row it has no lead ID for.
   when: (r) => r.at,
