@@ -17,6 +17,7 @@ import { LsaReportTable } from "@/components/lsa-report-table";
 import { StateBreakdownSection } from "@/components/state-breakdown-section";
 import { EmailLsaReportButton } from "@/components/email-lsa-report-button";
 import { SyncLsaNowButton } from "@/components/sync-lsa-now-button";
+import { LsaBadLeadsButton } from "@/components/lsa-bad-leads-button";
 import { getLsaReport, listLsaClients } from "@/lib/queries-lsa";
 import { pickDefaultExpandedState } from "@/lib/report-grouping";
 import { todayIsoEastern, firstOfMonthIsoEastern } from "@/lib/date-utils";
@@ -118,6 +119,7 @@ export default async function LsaReportPage({
         <div className="flex flex-wrap items-start gap-2">
           <SyncLsaNowButton from={from} to={to} />
           <EmailLsaReportButton from={from} to={to} />
+          <LsaBadLeadsButton from={from} to={to} />
           <Link href="/lsa/clients" className={buttonClasses("outline")}>
             <SettingsIcon className="mr-2 h-4 w-4" /> Manage LSA clients
           </Link>

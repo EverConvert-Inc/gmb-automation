@@ -1103,6 +1103,7 @@ type CallRailTextMessage = {
 type CallRailConversation = {
   id: string;
   tracker_name?: string | null;
+  customer_phone_number?: string | null;
 };
 
 type CallRailConversationDetail = {
@@ -1157,6 +1158,54 @@ export type PullTextMessagesResult = {
   conversationRollups: TextConversationRollup[];
 };
 
+// Every text conversation on the company with a message in the window.
+async function listTextConversations(
+  accountId: string,
+  companyId: string,
+  fromDate: string,
+  toDate: string,
+): Promise<CallRailConversation[]> {
+  const conversations: CallRailConversation[] = [];
+  let page = 1;
+  while (true) {
+    const url = new URL(`${BASE_URL}/v3/a/${accountId}/text-messages.json`);
+    url.searchParams.set("company_id", companyId);
+    url.searchParams.set("page", String(page));
+    url.searchParams.set("per_page", "250");
+    url.searchParams.set("start_date", fromDate);
+    url.searchParams.set("end_date", toDate);
+    url.searchParams.set("fields", "tracker_name");
+    const res = await fetch(url.toString(), { headers: authHeaders() });
+    if (!res.ok) {
+      throw new Error(
+        `CallRail text-messages fetch failed: ${res.status} ${await res.text()}`,
+      );
+    }
+    const body = (await res.json()) as {
+      conversations?: CallRailConversation[];
+      total_pages?: number;
+    };
+    for (const c of body.conversations ?? []) conversations.push(c);
+    if (!body.total_pages || page >= body.total_pages) break;
+    page += 1;
+  }
+  return conversations;
+}
+
+// A conversation's full message history (see pullTextMessagesForCompany for
+// why the list endpoint's preview isn't enough). null = the fetch failed.
+async function fetchConversationMessages(
+  accountId: string,
+  conversationId: string,
+): Promise<CallRailTextMessage[] | null> {
+  const url = new URL(`${BASE_URL}/v3/a/${accountId}/text-messages/${conversationId}.json`);
+  url.searchParams.set("fields", "messages");
+  const res = await fetch(url.toString(), { headers: authHeaders() });
+  if (!res.ok) return null;
+  const detail = (await res.json()) as CallRailConversationDetail;
+  return detail.messages ?? [];
+}
+
 // Text/message conversations are a separate CallRail resource from calls
 // (/text-messages.json, not /calls.json) — pullCallsForCompany never sees
 // them, so a Signed tag applied to a message conversation (confirmed real:
@@ -1193,30 +1242,7 @@ export async function pullTextMessagesForCompany(
   tagCategories: CallrailTagCategoryConfig[] = [],
 ): Promise<PullTextMessagesResult> {
   const accountId = await resolveAccountId();
-  const conversations: CallRailConversation[] = [];
-  let page = 1;
-  while (true) {
-    const url = new URL(`${BASE_URL}/v3/a/${accountId}/text-messages.json`);
-    url.searchParams.set("company_id", companyId);
-    url.searchParams.set("page", String(page));
-    url.searchParams.set("per_page", "250");
-    url.searchParams.set("start_date", fromDate);
-    url.searchParams.set("end_date", toDate);
-    url.searchParams.set("fields", "tracker_name");
-    const res = await fetch(url.toString(), { headers: authHeaders() });
-    if (!res.ok) {
-      throw new Error(
-        `CallRail text-messages fetch failed: ${res.status} ${await res.text()}`,
-      );
-    }
-    const body = (await res.json()) as {
-      conversations?: CallRailConversation[];
-      total_pages?: number;
-    };
-    for (const c of body.conversations ?? []) conversations.push(c);
-    if (!body.total_pages || page >= body.total_pages) break;
-    page += 1;
-  }
+  const conversations = await listTextConversations(accountId, companyId, fromDate, toDate);
 
   const filtersLower = nameFilters
     .map((f) => f.trim().toLowerCase())
@@ -1234,21 +1260,13 @@ export async function pullTextMessagesForCompany(
     const trackerName = (convo.tracker_name ?? "").toLowerCase();
     if (!matchesAnyFilter(trackerName, filtersLower)) continue;
 
-    const detailUrl = new URL(
-      `${BASE_URL}/v3/a/${accountId}/text-messages/${convo.id}.json`,
-    );
-    detailUrl.searchParams.set("fields", "messages");
-    const detailRes = await fetch(detailUrl.toString(), {
-      headers: authHeaders(),
-    });
-    if (!detailRes.ok) {
+    const allMessages = await fetchConversationMessages(accountId, convo.id);
+    if (allMessages === null) {
       console.warn(
-        `[pullTextMessagesForCompany] detail fetch failed for conversation ${convo.id}: ${detailRes.status} — skipped this run`,
+        `[pullTextMessagesForCompany] detail fetch failed for conversation ${convo.id} — skipped this run`,
       );
       continue;
     }
-    const detail = (await detailRes.json()) as CallRailConversationDetail;
-    const allMessages = detail.messages ?? [];
     if (allMessages.length === 0) continue;
 
     // Resolve each message's own tags independently (Junk > Real >
@@ -1298,4 +1316,57 @@ export async function pullTextMessagesForCompany(
       .sort((a, b) => a.date.localeCompare(b.date)),
     conversationRollups,
   };
+}
+
+export type TaggedTextConversation = {
+  conversationId: string;
+  trackerName: string;
+  customerPhone: string | null; // last 10 digits
+  // created_at of the earliest message carrying the tag — the start of the
+  // tagged exchange, in the company's local time like a call's start_time.
+  taggedAt: string;
+  tags: string[]; // every tag on the tagged messages, as CallRail spells them
+};
+
+// Text conversations on the given trackers with at least one message carrying
+// `tag` (case-insensitive). Tags sit on each message's sms_thread, never on
+// the conversation, and one conversation can hold differently-tagged threads
+// (see pullTextMessagesForCompany) — so every tracker-relevant conversation's
+// full history is read. Strict: a failed detail fetch throws, since a skipped
+// conversation would silently drop a tagged one from the list.
+export async function pullTextConversationsTagged(
+  companyId: string,
+  fromDate: string,
+  toDate: string,
+  nameFilters: string[],
+  tag: string,
+): Promise<TaggedTextConversation[]> {
+  const accountId = await resolveAccountId();
+  const conversations = await listTextConversations(accountId, companyId, fromDate, toDate);
+  const filtersLower = nameFilters.map((f) => f.trim().toLowerCase()).filter(Boolean);
+  const wanted = tag.trim().toLowerCase();
+  const out: TaggedTextConversation[] = [];
+  for (const convo of conversations) {
+    const trackerName = convo.tracker_name ?? "";
+    if (!matchesAnyFilter(trackerName.toLowerCase(), filtersLower)) continue;
+    const messages = await fetchConversationMessages(accountId, convo.id);
+    if (messages === null) {
+      throw new Error(`CallRail text conversation ${convo.id} could not be read`);
+    }
+    const tagged = messages.filter((m) => tagNamesOf(m.sms_thread).includes(wanted));
+    if (tagged.length === 0) continue;
+    const first = tagged.reduce((min, m) => (m.created_at < min.created_at ? m : min));
+    const tags = new Set<string>();
+    for (const m of tagged) {
+      for (const t of m.sms_thread?.tags ?? []) tags.add(typeof t === "string" ? t : t.name);
+    }
+    out.push({
+      conversationId: convo.id,
+      trackerName,
+      customerPhone: convo.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
+      taggedAt: first.created_at,
+      tags: [...tags],
+    });
+  }
+  return out;
 }

@@ -226,13 +226,13 @@ export type LeadEvidence = {
   notJudged: NotJudgedReason | null;
 };
 
-function epochLocal(s: string): number | null {
+export function epochLocal(s: string): number | null {
   const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000;
 }
 
-type CallRow = {
+export type CallRow = {
   startTime: string;
   transcription: string | null;
   trackerName: string;
@@ -244,11 +244,11 @@ type CallRow = {
 // preferring a first_call and an untaken row. Each call is consumed once —
 // a repeat caller who redials within a minute must not have both calls
 // claimed by the same lead (a real case: two calls 48s apart, same number).
-export function selectCallForLead(
+export function selectCallForLead<T extends CallRow>(
   leadEpoch: number,
-  calls: CallRow[],
+  calls: T[],
   windowSec = MATCH_WINDOW_SECONDS,
-): { call: CallRow | null; ambiguous: boolean } {
+): { call: T | null; ambiguous: boolean } {
   const inWindow = calls.filter((c) => {
     if (c.consumed) return false;
     const t = epochLocal(c.startTime);
@@ -662,7 +662,7 @@ export async function fetchCallrailCalls(
     u.searchParams.set("page", String(page));
     u.searchParams.set("start_date", fromDate);
     u.searchParams.set("end_date", toDate);
-    u.searchParams.set("fields", "source_name,direction,transcription,first_call,duration");
+    u.searchParams.set("fields", "source_name,direction,transcription,first_call,duration,tags");
     const res = await fetch(u.toString(), { headers });
     if (!res.ok) throw new Error(`calls ${res.status}`);
     const body = (await res.json()) as {
