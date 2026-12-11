@@ -23,7 +23,7 @@ export async function GET(req: Request) {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="lsa-bad-leads-${from}-to-${to}.csv"`,
       "x-bad-leads": String(report.rows.length),
-      "x-bad-leads-matched": String(report.rows.filter((r) => r.match === "matched").length),
+      "x-bad-leads-matched": String(report.rows.filter((r) => r.match.kind === "matched").length),
       "x-bad-leads-failed-clients": String(report.errors.length),
       "cache-control": "no-store",
     },

@@ -2,106 +2,112 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./db/client", () => ({ db: {} }));
 
-import { badLeadsCsv, matchToLeads, type BadLeadRow, type GoogleLead, type MatchItem } from "./lsa-bad-leads";
-import { epochLocal } from "./lsa-lead-rating";
+import { badLeadsCsv, matchCall, matchText, type BadLeadRow, type Conversation, type GoogleLead } from "./lsa-bad-leads";
 
-const lead = (id: string, type: string, createdAt: string): GoogleLead & { epoch: number } => ({
+const lead = (id: string, type = "PHONE_CALL"): GoogleLead => ({
   id,
   type,
-  createdAt,
+  createdAt: "2026-12-03 10:00:00",
   status: "ACTIVE",
   charged: true,
   feedbackSubmitted: false,
-  epoch: epochLocal(createdAt)!,
 });
-const item = (key: string, at: string, phone: string | null, group = key): MatchItem => ({ key, group, epoch: epochLocal(at)!, phone });
+const T0 = Date.parse("2026-12-03T15:00:00Z");
+const s = (sec: number) => T0 + sec * 1000;
+const conv = (over: Partial<Conversation> & { lead: GoogleLead }): Conversation => ({
+  phone: "9195550100",
+  channel: "PHONE_CALL",
+  consumer: true,
+  at: T0,
+  lengthSec: 54,
+  ...over,
+});
 
-describe("matchToLeads", () => {
-  it("matches a call logged 0–30s after Google created the phone lead (live: 9–22s)", () => {
-    const m = matchToLeads([item("CAL1", "2026-12-03 10:00:10", "9195550100")], [lead("L1", "PHONE_CALL", "2026-12-03 10:00:00")], "PHONE_CALL");
-    expect(m.get("CAL1")).toMatchObject({ lead: { id: "L1" }, match: "matched" });
+describe("matchCall", () => {
+  it("matches on same number, ~10s after Google, CallRail ~6s longer (live pattern)", () => {
+    const m = matchCall({ at: s(11), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1") })]);
+    expect(m).toMatchObject({ kind: "matched", lead: { id: "L1" }, gapSec: 11, lengthDiffSec: 6 });
   });
 
-  it("never matches a call logged before the lead, or more than 30s after it", () => {
-    const leads = [lead("L1", "PHONE_CALL", "2026-12-03 10:00:00")];
-    const m = matchToLeads([item("EARLY", "2026-12-03 09:59:55", "1"), item("LATE", "2026-12-03 10:00:31", "2")], leads, "PHONE_CALL");
-    expect(m.get("EARLY")).toEqual({ lead: null, match: "no_lead" });
-    expect(m.get("LATE")).toEqual({ lead: null, match: "no_lead" });
+  it("never matches a different number, however close in time", () => {
+    const m = matchCall({ at: s(10), phone: "9195550199", lengthSec: 60 }, [conv({ lead: lead("L1") })]);
+    expect(m).toEqual({ kind: "not_in_google" });
   });
 
-  it("gives no ID when two different callers sit in the lead's window", () => {
-    const m = matchToLeads(
-      [item("CAL1", "2026-12-03 10:00:10", "9195550100"), item("CAL2", "2026-12-03 10:00:20", "9195550199")],
-      [lead("L1", "PHONE_CALL", "2026-12-03 10:00:00")],
-      "PHONE_CALL",
-    );
-    expect(m.get("CAL1")).toEqual({ lead: null, match: "ambiguous" });
-    expect(m.get("CAL2")).toEqual({ lead: null, match: "ambiguous" });
+  it("gives no ID when the number matches but the length doesn't", () => {
+    const m = matchCall({ at: s(10), phone: "9195550100", lengthSec: 300 }, [conv({ lead: lead("L1") })]);
+    expect(m.kind).toBe("check");
   });
 
-  it("gives no ID when two leads sit in the call's window", () => {
-    const m = matchToLeads(
-      [item("CAL1", "2026-12-03 10:00:25", "9195550100")],
-      [lead("L1", "PHONE_CALL", "2026-12-03 10:00:00"), lead("L2", "PHONE_CALL", "2026-12-03 10:00:15")],
-      "PHONE_CALL",
-    );
-    expect(m.get("CAL1")).toEqual({ lead: null, match: "ambiguous" });
+  it("tells a quick redial from the first call by length", () => {
+    const first = conv({ lead: lead("L1"), at: s(0), lengthSec: 4 });
+    const redial = conv({ lead: lead("L1"), at: s(20), lengthSec: 52 });
+    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 10 }, [first, redial])).toMatchObject({ kind: "matched", gapSec: 10 });
+    expect(matchCall({ at: s(30), phone: "9195550100", lengthSec: 58 }, [first, redial])).toMatchObject({ kind: "matched", gapSec: 10 });
   });
 
-  it("gives a same-number redial inside the window the same lead (live: Charlotte, 10s then 29s)", () => {
-    const m = matchToLeads(
-      [item("CAL1", "2026-12-03 17:49:39", "7045550100"), item("CAL2", "2026-12-03 17:49:58", "7045550100")],
-      [lead("L1", "PHONE_CALL", "2026-12-03 17:49:29")],
-      "PHONE_CALL",
-    );
-    expect(m.get("CAL1")).toMatchObject({ lead: { id: "L1" }, match: "matched" });
-    expect(m.get("CAL2")).toMatchObject({ lead: { id: "L1" }, match: "same_caller" });
+  it("gives no ID when two Google calls from the number fit equally", () => {
+    const a = conv({ lead: lead("L1"), at: s(0) });
+    const b = conv({ lead: lead("L2"), at: s(5) });
+    expect(matchCall({ at: s(12), phone: "9195550100", lengthSec: 60 }, [a, b]).kind).toBe("check");
   });
 
-  it("only matches leads of the asked type", () => {
-    const m = matchToLeads([item("CAL1", "2026-12-03 10:00:10", "1")], [lead("M1", "MESSAGE", "2026-12-03 10:00:00")], "PHONE_CALL");
-    expect(m.get("CAL1")).toEqual({ lead: null, match: "no_lead" });
+  it("ignores message conversations and calls with no number", () => {
+    expect(matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })])).toEqual({ kind: "not_in_google" });
+    expect(matchCall({ at: s(10), phone: null, lengthSec: 60 }, [conv({ lead: lead("L1") })])).toEqual({ kind: "no_number" });
   });
 
-  it("reads a conversation's own messages as the same conversation, not a redial", () => {
-    const m = matchToLeads(
-      [item("CONV1", "2026-12-03 10:00:10", "1", "CONV1"), item("msg:CONV1:0", "2026-12-03 10:00:08", "1", "CONV1")],
-      [lead("M1", "MESSAGE", "2026-12-03 10:00:00")],
-      "MESSAGE",
-    );
-    expect(m.get("CONV1")).toMatchObject({ lead: { id: "M1" }, match: "matched" });
+  it("is an hour off if Google's clock were read in the wrong zone — times here are real instants", () => {
+    // A Central account's 9:00 is Eastern's 10:00: same instant, gap 10s.
+    const m = matchCall({ at: s(10), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), at: s(0) })]);
+    expect(m.kind).toBe("matched");
+    expect(matchCall({ at: s(3610), phone: "9195550100", lengthSec: 60 }, [conv({ lead: lead("L1"), at: s(0) })])).toEqual({ kind: "not_in_google" });
+  });
+});
+
+describe("matchText", () => {
+  it("matches the customer's message on the same number", () => {
+    const m = matchText({ phone: "9195550100", inboundAt: [s(14)] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })]);
+    expect(m).toMatchObject({ kind: "matched", lead: { id: "M1" }, gapSec: 14 });
   });
 
-  it("gives no ID when someone else texted in the same window", () => {
-    const m = matchToLeads(
-      [item("CONV1", "2026-12-03 10:00:10", "1", "CONV1"), item("msg:CONV2:0", "2026-12-03 10:00:12", "2", "CONV2")],
-      [lead("M1", "MESSAGE", "2026-12-03 10:00:00")],
-      "MESSAGE",
-    );
-    expect(m.get("CONV1")).toEqual({ lead: null, match: "ambiguous" });
+  it("ignores the firm's own messages and other numbers", () => {
+    const firm = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", consumer: false });
+    const other = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", phone: "9195550199" });
+    expect(matchText({ phone: "9195550100", inboundAt: [s(14)] }, [firm, other])).toEqual({ kind: "not_in_google" });
+  });
+
+  it("gives no ID when the number's messages sit on two leads", () => {
+    const a = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", at: s(0) });
+    const b = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", at: s(30) });
+    expect(matchText({ phone: "9195550100", inboundAt: [s(10), s(40)] }, [a, b]).kind).toBe("check");
   });
 });
 
 describe("badLeadsCsv", () => {
-  it("writes the lead ID per row and lists unreadable clients instead of dropping them", () => {
-    const row: BadLeadRow = {
+  it("writes the lead ID only for a match and lists unreadable clients", () => {
+    const base: Omit<BadLeadRow, "match" | "callrailId"> = {
       client: "Acme Law",
       customerId: "1234567890",
       kind: "Call",
-      at: "2026-12-03 10:00:20",
+      at: "2026-12-03 10:00:11",
       tracker: "LSA 4848 Raleigh",
       customerPhone: "9195550100",
-      durationSec: 42,
+      durationSec: 60,
       tags: ["Bad Lead", "Spam"],
-      callrailId: "CAL1",
-      lead: lead("4800001", "PHONE_CALL", "2026-12-03 10:00:05"),
-      match: "matched",
     };
-    const csv = badLeadsCsv({ rows: [row], errors: [{ client: "Beta Law", error: "CallRail 500" }] }).split("\r\n");
+    const csv = badLeadsCsv({
+      rows: [
+        { ...base, callrailId: "CAL1", match: { kind: "matched", lead: lead("4800001"), gapSec: 11, lengthDiffSec: 6 } },
+        { ...base, callrailId: "CAL2", match: { kind: "check", reason: "2 Google calls from this number fit" } },
+      ],
+      errors: [{ client: "Beta Law", error: "CallRail 500" }],
+    }).split("\r\n");
     expect(csv[1]).toBe(
-      'Acme Law,1234567890,Call,2026-12-03 10:00:20,LSA 4848 Raleigh,(919) 555-0100,42,"Bad Lead, Spam",CAL1,4800001,2026-12-03 10:00:05,PHONE_CALL,Yes,ACTIVE,No,Matched',
+      'Acme Law,1234567890,Call,2026-12-03 10:00:11,LSA 4848 Raleigh,(919) 555-0100,60,"Bad Lead, Spam",CAL1,4800001,2026-12-03 10:00:00,PHONE_CALL,Yes,ACTIVE,No,"Matched: same caller number, 11s apart, length agrees (CallRail 6s longer)"',
     );
-    expect(csv[2]).toContain("Beta Law");
-    expect(csv[2]).toContain("Could not be read");
+    expect(csv[2]).toContain("CAL2,,,,,,,");
+    expect(csv[2]).toContain("Check by hand");
+    expect(csv[3]).toContain("Beta Law");
   });
 });
