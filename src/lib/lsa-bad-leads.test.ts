@@ -101,29 +101,36 @@ describe("matchText", () => {
 });
 
 describe("badLeadsCsv", () => {
-  it("writes the lead ID only for a match and lists unreadable clients", () => {
-    const base: Omit<BadLeadRow, "match" | "callrailId"> = {
-      client: "Acme Law",
-      customerId: "1234567890",
-      kind: "Call",
-      at: "2026-12-03 10:00:11",
-      tracker: "LSA 4848 Raleigh",
-      customerPhone: "9195550100",
-      durationSec: 60,
-      tags: ["Bad Lead", "Spam"],
-    };
-    const csv = badLeadsCsv({
-      rows: [
-        { ...base, callrailId: "CAL1", match: { kind: "matched", lead: lead("4800001"), gapSec: 11, lengthDiffSec: 6 } },
-        { ...base, callrailId: "CAL2", match: { kind: "check", reason: "2 Google calls from this number fit" } },
-      ],
-      errors: [{ client: "Beta Law", error: "CallRail 500" }],
-    }).split("\r\n");
-    expect(csv[1]).toBe(
-      'Acme Law,1234567890,Call,2026-12-03 10:00:11,LSA 4848 Raleigh,(919) 555-0100,60,"Bad Lead, Spam",CAL1,4800001,2026-12-03 10:00:00,PHONE_CALL,Yes,ACTIVE,No,"Matched: same caller number, 11s apart, length agrees (CallRail 6s longer)"',
-    );
-    expect(csv[2]).toContain("CAL2,,,,,,,");
-    expect(csv[2]).toContain("Check by hand");
-    expect(csv[3]).toContain("Beta Law");
+  const base: Omit<BadLeadRow, "match" | "callrailId"> = {
+    client: "Acme Law",
+    customerId: "1234567890",
+    kind: "Call",
+    at: "2026-12-03 10:00:11",
+    tracker: "LSA 4848 Raleigh",
+    customerPhone: "9195550100",
+    durationSec: 60,
+    tags: ["Bad Lead", "Spam"],
+  };
+  const report = {
+    rows: [
+      { ...base, callrailId: "CAL1", match: { kind: "matched" as const, lead: lead("4800001"), gapSec: 11, lengthDiffSec: 6 } },
+      { ...base, callrailId: "CAL2", match: { kind: "check" as const, reason: "2 Google calls from this number fit" } },
+    ],
+    errors: [{ client: "Beta Law", error: "CallRail 500" }],
+  };
+
+  it("by default has only Google's columns, one Type, and only rows with a confirmed lead ID", () => {
+    const csv = badLeadsCsv(report).split("\r\n");
+    expect(csv[0]).toBe("Client,Google Ads account ID,Lead ID,Lead date & time,Type,Charged");
+    expect(csv[1]).toBe("Acme Law,1234567890,4800001,2026-12-03 10:00:00,Call,Yes");
+    expect(csv).toHaveLength(3); // header, one row, trailing newline
+    expect(csv.join("\n")).not.toContain("Beta Law"); // failed clients go to the button, not Google's file
+  });
+
+  it("adds picked internal columns in fixed order, and unmatched rows when asked", () => {
+    const csv = badLeadsCsv(report, { columns: ["match", "lead_id", "feedback"], includeUnmatched: true }).split("\r\n");
+    expect(csv[0]).toBe("Lead ID,Feedback already sent,How it was matched");
+    expect(csv[1]).toContain("4800001,No,");
+    expect(csv[2]).toMatch(/^,,"?Check by hand/);
   });
 });

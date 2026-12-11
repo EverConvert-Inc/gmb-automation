@@ -31,6 +31,9 @@ import { addDays } from "./ads-account-health";
 import { wallClockToDate } from "./date-utils";
 import { stringifyError } from "./leads/sync";
 import { toCsv, type CsvCell } from "./csv";
+import { BAD_LEAD_COLUMNS, DEFAULT_BAD_LEAD_COLUMNS, type BadLeadColumnKey } from "./lsa-bad-leads-columns";
+
+export { BAD_LEAD_COLUMNS, DEFAULT_BAD_LEAD_COLUMNS, type BadLeadColumnKey };
 
 export const BAD_LEAD_TAG = "Bad Lead";
 // CallRail minus Google, seconds. Wider than what was seen, never wide enough
@@ -309,50 +312,42 @@ export function describeMatch(m: Match): string {
 }
 
 const phone = (d: string | null) => (d ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : null);
+const leadOf = (r: BadLeadRow) => (r.match.kind === "matched" ? r.match.lead : null);
+const LEAD_TYPE_LABEL: Record<string, string> = { PHONE_CALL: "Call", MESSAGE: "Message", BOOKING: "Booking" };
+const yesNo = (b: boolean | undefined) => (b === undefined ? null : b ? "Yes" : "No");
 
-export const BAD_LEADS_CSV_HEADERS = [
-  "Client",
-  "Google Ads account",
-  "Type",
-  "CallRail date & time",
-  "CallRail tracker",
-  "Caller number",
-  "Duration (sec)",
-  "CallRail tags",
-  "CallRail ID",
-  "Google lead ID",
-  "Google lead created",
-  "Google lead type",
-  "Charged",
-  "Google lead status",
-  "Feedback already sent",
-  "Match",
-];
+const COLUMN_VALUE: Record<BadLeadColumnKey, (r: BadLeadRow) => CsvCell> = {
+  client: (r) => r.client,
+  account: (r) => r.customerId,
+  lead_id: (r) => leadOf(r)?.id ?? null,
+  lead_time: (r) => leadOf(r)?.createdAt ?? null,
+  type: (r) => {
+    const t = leadOf(r)?.type;
+    return t ? (LEAD_TYPE_LABEL[t] ?? t) : r.kind;
+  },
+  charged: (r) => yesNo(leadOf(r)?.charged),
+  status: (r) => leadOf(r)?.status ?? null,
+  feedback: (r) => yesNo(leadOf(r)?.feedbackSubmitted),
+  tags: (r) => r.tags.join(", "),
+  callrail_time: (r) => r.at,
+  tracker: (r) => r.tracker,
+  caller: (r) => phone(r.customerPhone),
+  duration: (r) => r.durationSec,
+  callrail_id: (r) => r.callrailId,
+  match: (r) => describeMatch(r.match),
+};
 
-export function badLeadsCsv(report: BadLeadsReport): string {
-  const rows: CsvCell[][] = report.rows.map((r) => {
-    const lead = r.match.kind === "matched" ? r.match.lead : null;
-    return [
-      r.client,
-      r.customerId,
-      r.kind,
-      r.at,
-      r.tracker,
-      phone(r.customerPhone),
-      r.durationSec,
-      r.tags.join(", "),
-      r.callrailId,
-      lead?.id ?? null,
-      lead?.createdAt ?? null,
-      lead?.type ?? null,
-      lead ? (lead.charged ? "Yes" : "No") : null,
-      lead?.status ?? null,
-      lead ? (lead.feedbackSubmitted ? "Yes" : "No") : null,
-      describeMatch(r.match),
-    ];
-  });
-  for (const e of report.errors) {
-    rows.push([e.client, null, null, null, null, null, null, null, null, null, null, null, null, null, null, `Could not be read — this client's bad leads are missing: ${e.error}`]);
-  }
-  return toCsv(BAD_LEADS_CSV_HEADERS, rows);
+// Rows without a confirmed lead ID are useless to Google, so they're left out
+// unless asked for. Columns come out in the fixed order above.
+export function badLeadsCsv(
+  report: BadLeadsReport,
+  opts: { columns?: readonly string[]; includeUnmatched?: boolean } = {},
+): string {
+  const wanted = new Set(opts.columns?.length ? opts.columns : DEFAULT_BAD_LEAD_COLUMNS);
+  const cols = BAD_LEAD_COLUMNS.filter((c) => wanted.has(c.key));
+  const rows = report.rows.filter((r) => opts.includeUnmatched || r.match.kind === "matched");
+  return toCsv(
+    cols.map((c) => c.label),
+    rows.map((r) => cols.map((c) => COLUMN_VALUE[c.key](r))),
+  );
 }
