@@ -366,32 +366,35 @@ const COLUMN_VALUE: Record<BadLeadColumnKey, (r: BadLeadRow) => CsvCell> = {
   client: (r) => r.client,
   account: (r) => r.customerId,
   lead_id: (r) => leadOf(r)?.id ?? null,
-  lead_time: (r) => leadOf(r)?.createdAt ?? null,
+  // When the call or message happened (CallRail's clock, the firm's local
+  // time) — also what lets Google look up a row it has no lead ID for.
+  when: (r) => r.at,
   type: (r) => {
     const t = leadOf(r)?.type;
     return t ? (LEAD_TYPE_LABEL[t] ?? t) : r.kind;
   },
+  caller: (r) => phone(r.customerPhone),
   charged: (r) => yesNo(leadOf(r)?.charged),
+  lead_time: (r) => leadOf(r)?.createdAt ?? null,
   status: (r) => leadOf(r)?.status ?? null,
   feedback: (r) => yesNo(leadOf(r)?.feedbackSubmitted),
   tags: (r) => r.tags.join(", "),
-  callrail_time: (r) => r.at,
   tracker: (r) => r.tracker,
-  caller: (r) => phone(r.customerPhone),
   duration: (r) => r.durationSec,
   callrail_id: (r) => r.callrailId,
   match: (r) => describeMatch(r.match),
 };
 
-// Rows without a confirmed lead ID are useless to Google, so they're left out
-// unless asked for. Columns come out in the fixed order above.
+// Every Bad Lead row by default — the ones Google has no lead for too (they
+// carry the caller number and time instead of a lead ID); onlyWithLeadId
+// leaves those out. Columns come out in the fixed order above.
 export function badLeadsCsv(
   report: BadLeadsReport,
-  opts: { columns?: readonly string[]; includeUnmatched?: boolean } = {},
+  opts: { columns?: readonly string[]; onlyWithLeadId?: boolean } = {},
 ): string {
   const wanted = new Set(opts.columns?.length ? opts.columns : DEFAULT_BAD_LEAD_COLUMNS);
   const cols = BAD_LEAD_COLUMNS.filter((c) => wanted.has(c.key));
-  const rows = report.rows.filter((r) => opts.includeUnmatched || r.match.kind === "matched");
+  const rows = report.rows.filter((r) => !opts.onlyWithLeadId || r.match.kind === "matched");
   return toCsv(
     cols.map((c) => c.label),
     rows.map((r) => cols.map((c) => COLUMN_VALUE[c.key](r))),

@@ -160,18 +160,19 @@ describe("badLeadsCsv", () => {
     errors: [{ client: "Beta Law", error: "CallRail 500" }],
   };
 
-  it("by default has only Google's columns, one Type, and only rows with a confirmed lead ID", () => {
+  it("by default has Google's columns, one Type, and every Bad Lead row", () => {
     const csv = badLeadsCsv(report).split("\r\n");
-    expect(csv[0]).toBe("Client,Google Ads account ID,Lead ID,Lead date & time,Type,Charged");
-    expect(csv[1]).toBe("Acme Law,1234567890,4800001,2026-12-03 10:00:00,Call,Yes");
-    expect(csv).toHaveLength(3); // header, one row, trailing newline
+    expect(csv[0]).toBe("Client,Google Ads account ID,Lead ID,Date & time,Type,Caller number,Charged");
+    expect(csv[1]).toBe("Acme Law,1234567890,4800001,2026-12-03 10:00:11,Call,(919) 555-0100,Yes");
+    // No lead in Google: still in the file, with the number and time to find it.
+    expect(csv[2]).toBe("Acme Law,1234567890,,2026-12-03 10:00:11,Call,(919) 555-0100,");
     expect(csv.join("\n")).not.toContain("Beta Law"); // failed clients go to the button, not Google's file
   });
 
-  it("adds picked internal columns in fixed order, and unmatched rows when asked", () => {
-    const csv = badLeadsCsv(report, { columns: ["match", "lead_id", "feedback"], includeUnmatched: true }).split("\r\n");
+  it("adds picked internal columns in fixed order, and can keep only rows with a lead ID", () => {
+    const csv = badLeadsCsv(report, { columns: ["match", "lead_id", "feedback"], onlyWithLeadId: true }).split("\r\n");
     expect(csv[0]).toBe("Lead ID,Feedback already sent,How it was matched");
     expect(csv[1]).toContain("4800001,No,");
-    expect(csv[2]).toMatch(/^,,"?Check by hand/);
+    expect(csv).toHaveLength(3);
   });
 });

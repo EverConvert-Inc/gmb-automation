@@ -17,7 +17,7 @@ type Status =
 export function LsaBadLeadsButton({ from, to }: { from: string; to: string }) {
   const [open, setOpen] = useState(false);
   const [columns, setColumns] = useState<Set<string>>(new Set(DEFAULT_BAD_LEAD_COLUMNS));
-  const [unmatched, setUnmatched] = useState(false);
+  const [onlyWithLeadId, setOnlyWithLeadId] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
   const toggle = (key: string) =>
@@ -32,7 +32,7 @@ export function LsaBadLeadsButton({ from, to }: { from: string; to: string }) {
     setStatus({ kind: "working" });
     try {
       const keys = BAD_LEAD_COLUMNS.filter((c) => columns.has(c.key)).map((c) => c.key);
-      const res = await fetch(`/api/lsa/bad-leads?from=${from}&to=${to}&columns=${keys.join(",")}${unmatched ? "&unmatched=1" : ""}`);
+      const res = await fetch(`/api/lsa/bad-leads?from=${from}&to=${to}&columns=${keys.join(",")}${onlyWithLeadId ? "&only_with_lead_id=1" : ""}`);
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error ?? `HTTP ${res.status}`);
@@ -85,8 +85,8 @@ export function LsaBadLeadsButton({ from, to }: { from: string; to: string }) {
           <div className="mt-4 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Internal only</div>
           <div className="mt-2 flex flex-col gap-1.5">{group("internal")}</div>
           <label className="mt-4 flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={unmatched} onChange={(e) => setUnmatched(e.target.checked)} />
-            Include rows with no confirmed Google lead ID
+            <input type="checkbox" className="mt-0.5" checked={onlyWithLeadId} onChange={(e) => setOnlyWithLeadId(e.target.checked)} />
+            Only rows with a Google lead ID
           </label>
           <Button type="button" className="mt-4 w-full" onClick={download} disabled={busy || columns.size === 0}>
             {busy ? "Preparing…" : "Download CSV"}
