@@ -12,6 +12,10 @@
 //     account's own time zone (some accounts are Central), CallRail's with its
 //     offset (calls 9–22s after Google, texts 5–76s),
 //   - for calls, the same length (CallRail 5–9s longer; 181/182).
+// LSA messages reach CallRail from a Google relay number, which Google stores
+// on the lead — unless the customer chose "message replies only"; then the
+// lead has no number. For those, the key is the customer's own words: Google
+// relays the text into CallRail (95–100% of Google's words found, live).
 // Anything that doesn't pass gets NO lead ID and says why. A wrong ID handed
 // to Google is worse than none. Only the client's own LSA trackers are read.
 // A repeat caller's later call sits on their existing lead, so that lead's ID
@@ -43,6 +47,10 @@ export const CALL_GAP_SECONDS = { min: -15, max: 60 };
 export const TEXT_GAP_SECONDS = { min: -15, max: 120 };
 // CallRail's length minus Google's.
 export const CALL_LENGTH_DIFF_SECONDS = { min: 0, max: 15 };
+// Message text match: at least this many words in Google's text, and this
+// share of them found in CallRail's text (live: 6/7 to 72/72).
+export const TEXT_MIN_WORDS = 5;
+export const TEXT_MIN_SHARE = 0.85;
 
 export type GoogleLead = {
   id: string;
@@ -60,10 +68,11 @@ export type Conversation = {
   consumer: boolean; // sent by the customer, not the firm
   at: number; // real instant, ms
   lengthSec: number | null;
+  text: string | null; // a message's text
 };
 
 export type Match =
-  | { kind: "matched"; lead: GoogleLead; gapSec: number; lengthDiffSec: number | null }
+  | { kind: "matched"; lead: GoogleLead; gapSec: number; lengthDiffSec: number | null; via: "number" | "text" }
   | { kind: "no_number" }
   | { kind: "not_in_google" }
   | { kind: "check"; reason: string }
@@ -123,26 +132,53 @@ export function matchCall(call: { at: number; phone: string | null; lengthSec: n
   // are all on one lead.
   if (new Set(good.map((x) => x.c.lead.id)).size > 1) return { kind: "check", reason: `this number's calls sit on ${new Set(good.map((x) => x.c.lead.id)).size} Google leads` };
   const best = good.reduce((m, x) => (Math.abs(x.gap) < Math.abs(m.gap) ? x : m));
-  return { kind: "matched", lead: best.c.lead, gapSec: best.gap, lengthDiffSec: lengthDiff(best.c) };
+  return { kind: "matched", lead: best.c.lead, gapSec: best.gap, lengthDiffSec: lengthDiff(best.c), via: "number" };
 }
 
-// A CallRail text conversation → the Google lead the customer messaged on.
-export function matchText(text: { phone: string | null; inboundAt: number[] }, convs: Conversation[]): Match {
-  if (!text.phone) return { kind: "no_number" };
-  const near = (phone: string | null) =>
-    convs
-      .filter((c) => c.channel !== "PHONE_CALL" && c.consumer && c.phone === phone)
-      .flatMap((c) => text.inboundAt.map((at) => ({ c, gap: Math.round((at - c.at) / 1000) })).filter((x) => within(x.gap, TEXT_GAP_SECONDS)));
-  const hits = near(text.phone);
-  if (!hits.length) {
-    return near(null).length
-      ? { kind: "check", reason: "Google has a message at this moment but no caller number on its lead to confirm" }
-      : { kind: "not_in_google" };
+const wordsOf = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 2);
+
+// Share of Google's words found in CallRail's text (null: too short to judge).
+export function textShare(google: string, callrail: string): number | null {
+  const g = [...new Set(wordsOf(google))];
+  if (g.length < TEXT_MIN_WORDS) return null;
+  const c = new Set(wordsOf(callrail));
+  return g.filter((w) => c.has(w)).length / g.length;
+}
+
+// A CallRail text conversation → the Google lead the customer messaged on:
+// by the relay number Google stored on the lead, else by the customer's words.
+export function matchText(text: { phone: string | null; inboundAt: number[]; inboundText: string[] }, convs: Conversation[]): Match {
+  const msgs = convs.filter((c) => c.channel !== "PHONE_CALL" && c.consumer);
+  const inWindow = (c: Conversation) =>
+    text.inboundAt.map((at) => Math.round((at - c.at) / 1000)).filter((gap) => within(gap, TEXT_GAP_SECONDS));
+
+  if (text.phone) {
+    const hits = msgs.filter((c) => c.phone === text.phone).flatMap((c) => inWindow(c).map((gap) => ({ c, gap })));
+    if (hits.length) {
+      const leadIds = new Set(hits.map((h) => h.c.lead.id));
+      if (leadIds.size > 1) return { kind: "check", reason: `messages from this number sit on ${leadIds.size} Google leads` };
+      const best = hits.reduce((m, h) => (Math.abs(h.gap) < Math.abs(m.gap) ? h : m));
+      return { kind: "matched", lead: best.c.lead, gapSec: best.gap, lengthDiffSec: null, via: "number" };
+    }
   }
-  const leadIds = new Set(hits.map((h) => h.c.lead.id));
-  if (leadIds.size > 1) return { kind: "check", reason: `messages from this number sit on ${leadIds.size} Google leads` };
-  const best = hits.reduce((m, h) => (Math.abs(h.gap) < Math.abs(m.gap) ? h : m));
-  return { kind: "matched", lead: best.c.lead, gapSec: best.gap, lengthDiffSec: null };
+
+  // No number match: the customer's own words, within the same window.
+  const callrailText = text.inboundText.join(" ");
+  const byText = msgs
+    .filter((c) => c.text)
+    .map((c) => ({ c, share: textShare(c.text!, callrailText), gaps: inWindow(c) }))
+    .filter((x) => x.gaps.length && x.share !== null && x.share >= TEXT_MIN_SHARE);
+  if (byText.length) {
+    const leadIds = new Set(byText.map((x) => x.c.lead.id));
+    if (leadIds.size > 1) return { kind: "check", reason: `the message text fits ${leadIds.size} Google leads` };
+    const best = byText.reduce((m, x) => (x.share! > m.share! ? x : m));
+    const gap = best.gaps.reduce((m, g) => (Math.abs(g) < Math.abs(m) ? g : m));
+    return { kind: "matched", lead: best.c.lead, gapSec: gap, lengthDiffSec: null, via: "text" };
+  }
+  if (!text.phone) return { kind: "no_number" };
+  return msgs.some((c) => c.phone === null && inWindow(c).length)
+    ? { kind: "check", reason: "Google has a message at this moment but neither the number nor the text confirms it" }
+    : { kind: "not_in_google" };
 }
 
 async function googleConversations(client: LsaClient, fromDate: string, toDate: string): Promise<Conversation[]> {
@@ -160,7 +196,8 @@ async function googleConversations(client: LsaClient, fromDate: string, toDate: 
       local_services_lead_conversation.conversation_channel,
       local_services_lead_conversation.participant_type,
       local_services_lead_conversation.event_date_time,
-      local_services_lead_conversation.phone_call_details.call_duration_millis
+      local_services_lead_conversation.phone_call_details.call_duration_millis,
+      local_services_lead_conversation.message_details.text
     FROM local_services_lead_conversation
     WHERE local_services_lead_conversation.event_date_time BETWEEN '${addDays(fromDate, -1)} 00:00:00' AND '${addDays(toDate, 1)} 23:59:59'
   `)) as Array<{ local_services_lead_conversation?: Record<string, unknown> }>;
@@ -211,6 +248,7 @@ async function googleConversations(client: LsaClient, fromDate: string, toDate: 
       consumer: enumName(enums.LocalServicesParticipantType, c.participant_type) === "CONSUMER",
       at,
       lengthSec: ms == null ? null : Math.round(Number(ms) / 1000),
+      text: ((c.message_details as { text?: unknown } | undefined)?.text as string | undefined) ?? null,
     });
   }
   return out;
@@ -273,7 +311,7 @@ export async function badLeadsForClient(client: LsaClient, fromDate: string, toD
       match: !linked
         ? noAccount
         : inboundAt.length
-          ? matchText({ phone: t.customerPhone, inboundAt }, convs)
+          ? matchText({ phone: t.customerPhone, inboundAt, inboundText: t.inboundText }, convs)
           : { kind: "check", reason: "no customer message in the tagged thread" },
     });
   }
@@ -299,7 +337,9 @@ export async function getBadLeadsReport(fromDate: string, toDate: string): Promi
 export function describeMatch(m: Match): string {
   switch (m.kind) {
     case "matched":
-      return `Matched: same caller number, ${m.gapSec}s apart${m.lengthDiffSec == null ? "" : `, length agrees (CallRail ${m.lengthDiffSec}s longer)`}`;
+      return m.via === "text"
+        ? `Matched: same message text, ${m.gapSec}s apart (Google has no number for this customer)`
+        : `Matched: same caller number, ${m.gapSec}s apart${m.lengthDiffSec == null ? "" : `, length agrees (CallRail ${m.lengthDiffSec}s longer)`}`;
     case "no_number":
       return "No caller number in CallRail — no ID given";
     case "not_in_google":

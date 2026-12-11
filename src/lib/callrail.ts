@@ -1098,6 +1098,7 @@ type CallRailSmsThread = {
 type CallRailTextMessage = {
   created_at: string;
   direction?: string | null;
+  content?: string | null;
   sms_thread?: CallRailSmsThread | null;
 };
 
@@ -1327,6 +1328,8 @@ export type TaggedTextConversation = {
   taggedAt: string;
   // created_at of every customer (inbound) message in the tagged threads.
   inboundAt: string[];
+  // Their text. For an LSA message lead Google relays the customer's own words.
+  inboundText: string[];
   tags: string[]; // every tag on the tagged messages, as CallRail spells them
 };
 
@@ -1368,6 +1371,7 @@ export async function pullTextConversationsTagged(
       customerPhone: convo.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
       taggedAt: first.created_at,
       inboundAt: tagged.filter((m) => String(m.direction ?? "").startsWith("in")).map((m) => m.created_at),
+      inboundText: tagged.filter((m) => String(m.direction ?? "").startsWith("in")).map((m) => m.content ?? ""),
       tags: [...tags],
     });
   }
