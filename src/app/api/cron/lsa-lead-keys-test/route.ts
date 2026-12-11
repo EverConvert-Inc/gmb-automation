@@ -55,6 +55,7 @@ export async function GET(req: Request) {
     repeated,
     callsMissingFromFile: [...badCalls.values()].filter((c) => !seen.has(String(c.id))).map((c) => ({ id: c.id, company: c.company_name, tracker: c.source_name, at: c.start_time })),
     fileCallsNotTaggedInCallRail: fileCalls.filter((r) => !badCalls.has(r.callrailId)).map((r) => ({ id: r.callrailId, client: r.client, at: r.at })),
+    messages: report.rows.filter((r) => r.kind === "Message").map((r) => ({ id: r.callrailId, client: r.client, at: r.at, tracker: r.tracker, tags: r.tags })),
     errors: report.errors,
   });
 }
