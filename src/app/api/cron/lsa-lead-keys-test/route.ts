@@ -53,7 +53,12 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? "";
-  const accountId = process.env.CALLRAIL_ACCOUNT_ID!;
+  let accountId = process.env.CALLRAIL_ACCOUNT_ID;
+  if (!accountId) {
+    const body = (await callrail("/v3/a.json", {})) as { accounts?: Array<{ id: string }> };
+    accountId = body.accounts?.[0]?.id;
+    if (!accountId) return NextResponse.json({ error: "no CallRail account" }, { status: 502 });
+  }
   const clients = await db.query.lsaClients.findMany({ where: eq(lsaClients.isActive, true) });
 
   const T = {
