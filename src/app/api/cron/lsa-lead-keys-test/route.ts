@@ -38,7 +38,9 @@ export async function GET(req: Request) {
   if (!account) account = ((await cr("/v3/a.json")) as { accounts?: Array<{ id: string }> }).accounts?.[0]?.id;
 
   const clients = await db.query.lsaClients.findMany({ where: eq(lsaClients.isActive, true) });
-  const byName = new Map(clients.map((c) => [c.name, c]));
+  // Two active clients can share a name — try each with that name.
+  const byName = new Map<string, typeof clients>();
+  for (const c of clients) byName.set(c.name, [...(byName.get(c.name) ?? []), c]);
   const matched = report.rows.filter((r) => r.match.kind === "matched");
   const checks: Array<{ client: string; callrailId: string; leadId: string; same: boolean | null; note?: string }> = [];
 
@@ -46,17 +48,19 @@ export async function GET(req: Request) {
   for (const r of matched) groups.set(r.client, [...(groups.get(r.client) ?? []), r]);
   await Promise.all(
     [...groups].map(async ([name, rows]) => {
-      const c = byName.get(name);
       try {
-        if (!c?.googleAdsCustomerId || !c.googleAdsOauthTokenId) throw new Error("client not linked");
-        const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, c.googleAdsOauthTokenId) });
-        const customer = getCustomer(decryptString(cred!.refreshTokenEncrypted), c.googleAdsCustomerId, c.loginCustomerId ?? undefined);
+        const googlePhone = new Map<string, string | null>();
         const ids = [...new Set(rows.map((r) => (r.match.kind === "matched" ? r.match.lead.id : "")))].filter(Boolean);
-        const leadRows = (await customer.query(`
-          SELECT local_services_lead.id, local_services_lead.contact_details
-          FROM local_services_lead WHERE local_services_lead.id IN (${ids.join(",")})
-        `)) as Array<{ local_services_lead?: { id?: unknown; contact_details?: { phone_number?: unknown } } }>;
-        const googlePhone = new Map(leadRows.map((l) => [String(l.local_services_lead?.id), d10(l.local_services_lead?.contact_details?.phone_number)]));
+        for (const c of byName.get(name) ?? []) {
+          if (!c.googleAdsCustomerId || !c.googleAdsOauthTokenId) continue;
+          const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, c.googleAdsOauthTokenId) });
+          const customer = getCustomer(decryptString(cred!.refreshTokenEncrypted), c.googleAdsCustomerId, c.loginCustomerId ?? undefined);
+          const leadRows = (await customer.query(`
+            SELECT local_services_lead.id, local_services_lead.contact_details
+            FROM local_services_lead WHERE local_services_lead.id IN (${ids.join(",")})
+          `)) as Array<{ local_services_lead?: { id?: unknown; contact_details?: { phone_number?: unknown } } }>;
+          for (const l of leadRows) googlePhone.set(String(l.local_services_lead?.id), d10(l.local_services_lead?.contact_details?.phone_number));
+        }
         for (const r of rows) {
           const leadId = r.match.kind === "matched" ? r.match.lead.id : "";
           try {
