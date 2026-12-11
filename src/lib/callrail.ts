@@ -1106,6 +1106,7 @@ type CallRailConversation = {
   id: string;
   tracker_name?: string | null;
   customer_phone_number?: string | null;
+  customer_name?: string | null;
 };
 
 type CallRailConversationDetail = {
@@ -1324,6 +1325,8 @@ export type TaggedTextConversation = {
   conversationId: string;
   trackerName: string;
   customerPhone: string | null; // last 10 digits
+  // "Google Local Services Ads" when the texts came through Google's relay.
+  customerName: string | null;
   // created_at of the earliest message carrying the tag, with its offset.
   taggedAt: string;
   // created_at of every customer (inbound) message in the tagged threads.
@@ -1369,6 +1372,7 @@ export async function pullTextConversationsTagged(
       conversationId: convo.id,
       trackerName,
       customerPhone: convo.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
+      customerName: convo.customer_name ?? null,
       taggedAt: first.created_at,
       inboundAt: tagged.filter((m) => String(m.direction ?? "").startsWith("in")).map((m) => m.created_at),
       inboundText: tagged.filter((m) => String(m.direction ?? "").startsWith("in")).map((m) => m.content ?? ""),

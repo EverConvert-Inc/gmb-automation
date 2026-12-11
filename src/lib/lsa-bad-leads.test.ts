@@ -79,52 +79,65 @@ describe("matchCall", () => {
 
 describe("matchText", () => {
   it("matches the customer's message on the same number", () => {
-    const m = matchText({ phone: "9195550100", inboundAt: [s(14)], inboundText: [] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })]);
+    const m = matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(14)], inboundText: [] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE" })]);
     expect(m).toMatchObject({ kind: "matched", lead: { id: "M1" }, gapSec: 14 });
   });
 
   it("ignores the firm's own messages and other numbers", () => {
     const firm = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", consumer: false });
     const other = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", phone: "9195550199" });
-    expect(matchText({ phone: "9195550100", inboundAt: [s(14)], inboundText: [] }, [firm, other])).toEqual({ kind: "not_in_google" });
+    expect(matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(14)], inboundText: [] }, [firm, other])).toEqual({ kind: "not_in_google" });
   });
 
   it("says check by hand, with no ID, when Google's message lead has no number", () => {
-    const m = matchText({ phone: "9195550100", inboundAt: [s(10)], inboundText: [] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null })]);
+    const m = matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(10)], inboundText: [] }, [conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null })]);
     expect(m.kind).toBe("check");
   });
 
-  it("matches a message-only customer by their own words when Google has no number (live pattern)", () => {
-    const g = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: "My boyfriend is a very violent person and I need help" });
+  const relay = "Google Local Services Ads";
+  const said = "My boyfriend is a very violent person and I need help";
+
+  it("matches a message-only customer when Google's whole message is inside CallRail's (live pattern)", () => {
+    const g = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: said });
     const m = matchText(
       {
         phone: "6692543844", // Google's relay number, not stored on this lead
+        sender: relay,
         inboundAt: [s(10), s(12)],
-        inboundText: ["This customer requested only message replies (no calls). Reply here", "My boyfriend is a very violent person and I need help!"],
+        inboundText: ["This customer requested only message replies (no calls).", `New message: ${said}\n\nReply here or via your LSA dashboard`],
       },
       [g],
     );
     expect(m).toMatchObject({ kind: "matched", lead: { id: "M1" }, via: "text" });
   });
 
-  it("never matches by text that is too short or mostly different", () => {
-    const short = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: "need help now" });
-    const other = conv({ lead: lead("M2", "MESSAGE"), channel: "MESSAGE", phone: null, text: "I was hurt at work by a falling shelf last week" });
-    const m = matchText({ phone: "6692543844", inboundAt: [s(10)], inboundText: ["need help now, my landlord kept my deposit and won't answer"] }, [short, other]);
-    expect(m.kind).toBe("check");
+  it("never matches text that is only mostly the same", () => {
+    const g = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: said });
+    const m = matchText({ phone: "6692543844", sender: relay, inboundAt: [s(10)], inboundText: ["My boyfriend is a violent person and I need help"] }, [g]);
+    expect(m.kind).not.toBe("matched");
   });
 
-  it("gives no ID when the text fits two leads", () => {
-    const t = "I was injured on a business property and need legal help";
-    const a = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: t, at: s(0) });
-    const b = conv({ lead: lead("M2", "MESSAGE"), channel: "MESSAGE", phone: null, text: t, at: s(5) });
-    expect(matchText({ phone: "6692543844", inboundAt: [s(12)], inboundText: [t] }, [a, b]).kind).toBe("check");
+  it("never matches by text unless the text came through Google's relay", () => {
+    const g = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: said });
+    const m = matchText({ phone: "7065550100", sender: "WIRELESS CALLER", inboundAt: [s(10)], inboundText: [said] }, [g]);
+    expect(m.kind).not.toBe("matched");
+  });
+
+  it("never matches a text too short to be unique", () => {
+    const g = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: "need help" });
+    expect(matchText({ phone: "6692543844", sender: relay, inboundAt: [s(10)], inboundText: ["need help"] }, [g]).kind).not.toBe("matched");
+  });
+
+  it("gives no ID when the exact text fits two leads", () => {
+    const a = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", phone: null, text: said, at: s(0) });
+    const b = conv({ lead: lead("M2", "MESSAGE"), channel: "MESSAGE", phone: null, text: said, at: s(5) });
+    expect(matchText({ phone: "6692543844", sender: relay, inboundAt: [s(12)], inboundText: [said] }, [a, b]).kind).toBe("check");
   });
 
   it("gives no ID when the number's messages sit on two leads", () => {
     const a = conv({ lead: lead("M1", "MESSAGE"), channel: "MESSAGE", at: s(0) });
     const b = conv({ lead: lead("M2", "MESSAGE"), channel: "SMS", at: s(30) });
-    expect(matchText({ phone: "9195550100", inboundAt: [s(10), s(40)], inboundText: [] }, [a, b]).kind).toBe("check");
+    expect(matchText({ phone: "9195550100", sender: "Google Local Services Ads", inboundAt: [s(10), s(40)], inboundText: [] }, [a, b]).kind).toBe("check");
   });
 });
 
