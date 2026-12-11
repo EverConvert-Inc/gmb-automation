@@ -1334,18 +1334,27 @@ export type TaggedTextConversation = {
 // (see pullTextMessagesForCompany) — so every tracker-relevant conversation's
 // full history is read. Strict: a failed detail fetch throws, since a skipped
 // conversation would silently drop a tagged one from the list.
+export type TextMessageTime = {
+  conversationId: string;
+  customerPhone: string | null; // last 10 digits
+  at: string; // created_at, company local time
+};
+
+// `messages`: every message on those trackers, tagged or not — for checking
+// whether someone else texted at the same moment.
 export async function pullTextConversationsTagged(
   companyId: string,
   fromDate: string,
   toDate: string,
   nameFilters: string[],
   tag: string,
-): Promise<TaggedTextConversation[]> {
+): Promise<{ tagged: TaggedTextConversation[]; messages: TextMessageTime[] }> {
   const accountId = await resolveAccountId();
   const conversations = await listTextConversations(accountId, companyId, fromDate, toDate);
   const filtersLower = nameFilters.map((f) => f.trim().toLowerCase()).filter(Boolean);
   const wanted = tag.trim().toLowerCase();
   const out: TaggedTextConversation[] = [];
+  const times: TextMessageTime[] = [];
   for (const convo of conversations) {
     const trackerName = convo.tracker_name ?? "";
     if (!matchesAnyFilter(trackerName.toLowerCase(), filtersLower)) continue;
@@ -1353,6 +1362,8 @@ export async function pullTextConversationsTagged(
     if (messages === null) {
       throw new Error(`CallRail text conversation ${convo.id} could not be read`);
     }
+    const customerPhone = convo.customer_phone_number?.replace(/\D/g, "").slice(-10) || null;
+    for (const m of messages) times.push({ conversationId: convo.id, customerPhone, at: m.created_at });
     const tagged = messages.filter((m) => tagNamesOf(m.sms_thread).includes(wanted));
     if (tagged.length === 0) continue;
     const first = tagged.reduce((min, m) => (m.created_at < min.created_at ? m : min));
@@ -1363,10 +1374,10 @@ export async function pullTextConversationsTagged(
     out.push({
       conversationId: convo.id,
       trackerName,
-      customerPhone: convo.customer_phone_number?.replace(/\D/g, "").slice(-10) || null,
+      customerPhone,
       taggedAt: first.created_at,
       tags: [...tags],
     });
   }
-  return out;
+  return { tagged: out, messages: times };
 }

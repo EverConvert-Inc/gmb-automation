@@ -4,11 +4,16 @@
 // Google's own forwarding number, so they carry no GCLID; the lead ID is the
 // only Google identifier there is.
 //
-// Calls are tied to Google's phone leads by the lead-rating matcher
-// (selectCallForLead: same time within 60s, first-time call preferred, each
-// call claimed once). It runs over ALL of the client's LSA calls, not only the
-// bad ones, so a repeat caller's other call can't take a bad call's lead.
-// Google masks the caller's number on the lead, so time is the join.
+// A call or message is tied to a Google lead only when CallRail logged it 0–30
+// seconds AFTER Google created the lead (checked live, Dec 2026: Google is
+// always first, calls 9–22s, messages 7–12s), and only when that is unique
+// both ways — one lead in the item's window, one caller in the lead's. Anything
+// else gets no lead ID and says "check by hand": a wrong ID handed to Google is
+// worse than none. A caller who redials inside the window is the same lead, so
+// both rows carry it. Matching runs over ALL of the client's LSA calls, not only
+// the bad ones, so another caller's call in the window is always seen. Only the
+// client's own LSA trackers are read, never another channel's calls. Google
+// masks the caller's number on the lead, so time is the join.
 //
 // Read-only: nothing is written to Google, CallRail or the database.
 
@@ -19,16 +24,14 @@ import { lsaClients, oauthCredentials, type LsaClient } from "./db/schema";
 import { decryptString } from "./crypto";
 import { getCustomer } from "./google-ads";
 import { matchesAnyFilter, pullTextConversationsTagged } from "./callrail";
-import { epochLocal, fetchCallrailCalls, selectCallForLead, MATCH_WINDOW_SECONDS } from "./lsa-lead-rating";
+import { epochLocal, fetchCallrailCalls } from "./lsa-lead-rating";
 import { addDays } from "./ads-account-health";
 import { stringifyError } from "./leads/sync";
 import { toCsv, type CsvCell } from "./csv";
 
 export const BAD_LEAD_TAG = "Bad Lead";
-// A message lead's creation time vs the first message of the tagged CallRail
-// thread — wider than calls', since the thread can open with the firm's
-// auto-reply rather than the customer's own first message.
-export const MESSAGE_MATCH_WINDOW_SECONDS = 10 * 60;
+// How long after Google creates a lead CallRail may log it (see above).
+export const MATCH_MAX_SECONDS = 30;
 
 export type GoogleLead = {
   id: string;
@@ -39,7 +42,7 @@ export type GoogleLead = {
   feedbackSubmitted: boolean;
 };
 
-export type Match = "matched" | "ambiguous" | "no_lead" | "no_google_account";
+export type Match = "matched" | "same_caller" | "ambiguous" | "no_lead" | "no_google_account";
 
 export type BadLeadRow = {
   client: string;
@@ -71,45 +74,52 @@ const digits10 = (v: unknown) => {
 const enumName = (map: Record<number, string> | undefined, raw: unknown) =>
   typeof raw === "number" ? (map?.[raw] ?? String(raw)) : String(raw ?? "");
 
-type CallItem = {
-  id: string;
-  startTime: string;
-  transcription: null;
-  trackerName: string;
-  firstCall: boolean;
-  tags: string[];
-  phone: string | null;
-  durationSec: number | null;
+export type MatchItem = {
+  key: string; // what the result is looked up by
+  group: string; // the CallRail call or conversation it belongs to
+  epoch: number; // CallRail local time
+  phone: string | null; // last 10 digits; the same number twice is one person
 };
 
-// Pairs each item with the lead the matcher picked for it, if any.
-export function matchCalls(leads: Array<GoogleLead & { epoch: number }>, calls: CallItem[]) {
-  const byCall = new Map<CallItem, { lead: GoogleLead; ambiguous: boolean }>();
-  for (const lead of [...leads].sort((a, b) => a.epoch - b.epoch)) {
-    if (lead.type !== "PHONE_CALL") continue;
-    const { call, ambiguous } = selectCallForLead(lead.epoch, calls);
-    if (call) byCall.set(call, { lead, ambiguous });
+type LeadWithEpoch = GoogleLead & { epoch: number };
+
+export type LeadMatch = { lead: GoogleLead; match: "matched" | "same_caller" } | { lead: null; match: "ambiguous" | "no_lead" };
+
+const inWindow = (item: MatchItem, lead: LeadWithEpoch) => {
+  const d = item.epoch - lead.epoch;
+  return d >= 0 && d <= MATCH_MAX_SECONDS;
+};
+
+// Strict, order-free matching of CallRail items to Google leads of one type.
+// `items` must hold every candidate on the client's LSA trackers (for calls:
+// all of them, tagged or not), so a lead's other caller is never missed.
+export function matchToLeads(items: MatchItem[], leads: LeadWithEpoch[], leadType: string): Map<string, LeadMatch> {
+  const typed = leads.filter((l) => l.type === leadType);
+  const person = (i: MatchItem) => i.phone ?? `item:${i.key}`;
+  const out = new Map<string, LeadMatch>();
+  for (const item of items) {
+    const near = typed.filter((l) => inWindow(item, l));
+    if (near.length === 0) {
+      out.set(item.key, { lead: null, match: "no_lead" });
+      continue;
+    }
+    if (near.length > 1) {
+      out.set(item.key, { lead: null, match: "ambiguous" });
+      continue;
+    }
+    const lead = near[0];
+    const sharers = items.filter((i) => inWindow(i, lead));
+    if (new Set(sharers.map(person)).size > 1) {
+      out.set(item.key, { lead: null, match: "ambiguous" });
+      continue;
+    }
+    const earliest = sharers.reduce((m, i) => (i.epoch < m.epoch ? i : m));
+    out.set(item.key, { lead, match: earliest.group === item.group ? "matched" : "same_caller" });
   }
-  return byCall;
+  return out;
 }
 
-// Nearest unclaimed message lead within the window. Ambiguous when two are
-// equally near.
-export function matchMessage(
-  taggedEpoch: number,
-  leads: Array<GoogleLead & { epoch: number }>,
-  claimed: Set<string>,
-): { lead: GoogleLead | null; ambiguous: boolean } {
-  const near = leads
-    .filter((l) => l.type === "MESSAGE" && !claimed.has(l.id) && Math.abs(l.epoch - taggedEpoch) <= MESSAGE_MATCH_WINDOW_SECONDS)
-    .map((l) => ({ l, d: Math.abs(l.epoch - taggedEpoch) }))
-    .sort((a, b) => a.d - b.d);
-  if (!near.length) return { lead: null, ambiguous: false };
-  claimed.add(near[0].l.id);
-  return { lead: near[0].l, ambiguous: near.length > 1 && near[0].d === near[1].d };
-}
-
-async function googleLeads(client: LsaClient, fromDate: string, toDate: string): Promise<Array<GoogleLead & { epoch: number }>> {
+async function googleLeads(client: LsaClient, fromDate: string, toDate: string): Promise<LeadWithEpoch[]> {
   const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, client.googleAdsOauthTokenId!) });
   if (!cred) throw new Error("Google Ads OAuth credential row missing");
   const customer = getCustomer(decryptString(cred.refreshTokenEncrypted), client.googleAdsCustomerId!, client.loginCustomerId ?? undefined);
@@ -125,7 +135,7 @@ async function googleLeads(client: LsaClient, fromDate: string, toDate: string):
     FROM local_services_lead
     WHERE local_services_lead.creation_date_time BETWEEN '${addDays(fromDate, -1)} 00:00:00' AND '${addDays(toDate, 1)} 23:59:59'
   `)) as Array<{ local_services_lead?: Record<string, unknown> }>;
-  const out: Array<GoogleLead & { epoch: number }> = [];
+  const out: LeadWithEpoch[] = [];
   for (const r of rows) {
     const l = r.local_services_lead ?? {};
     const createdAt = localTime(String(l.creation_date_time ?? ""));
@@ -150,18 +160,16 @@ export async function badLeadsForClient(client: LsaClient, fromDate: string, toD
   // filter list means "exclude everything", as in the sync).
   if (!client.callrailCompanyId || !filters.length) return [];
 
-  const [rawCalls, texts] = await Promise.all([
+  const [rawCalls, { tagged: texts, messages: allMessages }] = await Promise.all([
     fetchCallrailCalls(client.callrailCompanyId, fromDate, toDate),
     pullTextConversationsTagged(client.callrailCompanyId, fromDate, toDate, filters, BAD_LEAD_TAG),
   ]);
-  const calls: CallItem[] = rawCalls
+  const calls = rawCalls
     .filter((c) => c.direction === "inbound" && matchesAnyFilter(String(c.source_name ?? "").toLowerCase(), filters))
     .map((c) => ({
       id: String(c.id ?? ""),
-      startTime: String(c.start_time ?? ""),
-      transcription: null,
+      at: localTime(String(c.start_time ?? "")),
       trackerName: String(c.source_name ?? ""),
-      firstCall: c.first_call === true,
       tags: tagNames(c.tags),
       phone: digits10(c.customer_phone_number),
       durationSec: c.duration == null ? null : Number(c.duration),
@@ -171,29 +179,42 @@ export async function badLeadsForClient(client: LsaClient, fromDate: string, toD
 
   const linked = !!(client.googleAdsCustomerId && client.googleAdsOauthTokenId);
   const leads = linked ? await googleLeads(client, fromDate, toDate) : [];
-  const callMatches = matchCalls(leads, calls);
+  const asItem = (key: string, group: string, at: string, phone: string | null): MatchItem[] => {
+    const epoch = epochLocal(at);
+    return epoch === null ? [] : [{ key, group, epoch, phone }];
+  };
+  const callMatches = matchToLeads(calls.flatMap((c) => asItem(c.id, c.id, c.at, c.phone)), leads, "PHONE_CALL");
+  // Every message on the LSA trackers is a candidate, so someone else texting
+  // at the same moment makes the match ambiguous instead of being missed. A
+  // conversation without a number counts as its own person.
+  const textMatches = matchToLeads(
+    [
+      ...texts.flatMap((t) =>
+        asItem(t.conversationId, t.conversationId, localTime(t.taggedAt), t.customerPhone ?? `convo:${t.conversationId}`),
+      ),
+      ...allMessages.flatMap((m, i) =>
+        asItem(`msg:${m.conversationId}:${i}`, m.conversationId, localTime(m.at), m.customerPhone ?? `convo:${m.conversationId}`),
+      ),
+    ],
+    leads,
+    "MESSAGE",
+  );
+  const resolve = (m: LeadMatch | undefined): { lead: GoogleLead | null; match: Match } =>
+    !linked ? { lead: null, match: "no_google_account" } : (m ?? { lead: null, match: "no_lead" });
   const base = { client: client.name, customerId: client.googleAdsCustomerId };
 
-  const rows: BadLeadRow[] = badCalls.map((c) => {
-    const m = callMatches.get(c);
-    return {
-      ...base,
-      kind: "Call",
-      at: localTime(c.startTime),
-      tracker: c.trackerName,
-      customerPhone: c.phone,
-      durationSec: c.durationSec,
-      tags: c.tags,
-      callrailId: c.id,
-      lead: m?.lead ?? null,
-      match: !linked ? "no_google_account" : !m ? "no_lead" : m.ambiguous ? "ambiguous" : "matched",
-    };
-  });
-
-  const claimed = new Set<string>();
-  for (const t of [...texts].sort((a, b) => a.taggedAt.localeCompare(b.taggedAt))) {
-    const epoch = epochLocal(t.taggedAt);
-    const m = epoch === null ? { lead: null, ambiguous: false } : matchMessage(epoch, leads, claimed);
+  const rows: BadLeadRow[] = badCalls.map((c) => ({
+    ...base,
+    kind: "Call",
+    at: c.at,
+    tracker: c.trackerName,
+    customerPhone: c.phone,
+    durationSec: c.durationSec,
+    tags: c.tags,
+    callrailId: c.id,
+    ...resolve(callMatches.get(c.id)),
+  }));
+  for (const t of texts) {
     rows.push({
       ...base,
       kind: "Message",
@@ -203,41 +224,35 @@ export async function badLeadsForClient(client: LsaClient, fromDate: string, toD
       durationSec: null,
       tags: t.tags,
       callrailId: t.conversationId,
-      lead: m.lead,
-      match: !linked ? "no_google_account" : !m.lead ? "no_lead" : m.ambiguous ? "ambiguous" : "matched",
+      ...resolve(textMatches.get(t.conversationId)),
     });
   }
   return rows;
 }
 
-// Every active LSA client, a few at a time (CallRail is read page by page and
-// each text conversation separately). One client's failure is reported, never
-// dropped silently.
-export async function getBadLeadsReport(fromDate: string, toDate: string, concurrency = 4): Promise<BadLeadsReport> {
-  const queue = await db.query.lsaClients.findMany({ where: eq(lsaClients.isActive, true) });
+// Every active LSA client at once, as the nightly LSA sync reads them (a run
+// four at a time took 148s for 11 days against a 300s limit). One client's
+// failure is reported, never dropped silently.
+export async function getBadLeadsReport(fromDate: string, toDate: string): Promise<BadLeadsReport> {
+  const clients = await db.query.lsaClients.findMany({ where: eq(lsaClients.isActive, true) });
+  const settled = await Promise.allSettled(clients.map((c) => badLeadsForClient(c, fromDate, toDate)));
   const rows: BadLeadRow[] = [];
   const errors: BadLeadsReport["errors"] = [];
-  const worker = async () => {
-    for (let c = queue.shift(); c; c = queue.shift()) {
-      try {
-        rows.push(...(await badLeadsForClient(c, fromDate, toDate)));
-      } catch (e) {
-        errors.push({ client: c.name, error: stringifyError(e) });
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: concurrency }, worker));
+  settled.forEach((s, i) => {
+    if (s.status === "fulfilled") rows.push(...s.value);
+    else errors.push({ client: clients[i].name, error: stringifyError(s.reason) });
+  });
   rows.sort((a, b) => a.client.localeCompare(b.client) || a.at.localeCompare(b.at));
   errors.sort((a, b) => a.client.localeCompare(b.client));
   return { rows, errors };
 }
 
-const MATCH_TEXT: Record<Match, (kind: BadLeadRow["kind"]) => string> = {
-  matched: () => "Matched",
-  ambiguous: () => "Two Google leads equally close — check by hand",
-  no_lead: (kind) =>
-    `No Google lead within ${kind === "Call" ? `${MATCH_WINDOW_SECONDS} seconds` : `${MESSAGE_MATCH_WINDOW_SECONDS / 60} minutes`}`,
-  no_google_account: () => "No Google Ads account linked to this LSA client",
+const MATCH_TEXT: Record<Match, string> = {
+  matched: "Matched",
+  same_caller: "Same caller redialed — same Google lead as the row above",
+  ambiguous: `More than one possible Google lead or caller within ${MATCH_MAX_SECONDS}s — no ID given, check by hand`,
+  no_lead: `No Google lead created up to ${MATCH_MAX_SECONDS}s before it`,
+  no_google_account: "No Google Ads account linked to this LSA client",
 };
 
 const phone = (d: string | null) => (d ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : null);
@@ -278,7 +293,7 @@ export function badLeadsCsv(report: BadLeadsReport): string {
     r.lead ? (r.lead.charged ? "Yes" : "No") : null,
     r.lead?.status ?? null,
     r.lead ? (r.lead.feedbackSubmitted ? "Yes" : "No") : null,
-    MATCH_TEXT[r.match](r.kind),
+    MATCH_TEXT[r.match],
   ]);
   for (const e of report.errors) {
     rows.push([e.client, null, null, null, null, null, null, null, null, null, null, null, null, null, null, `Could not be read — this client's bad leads are missing: ${e.error}`]);

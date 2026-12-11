@@ -232,7 +232,7 @@ export function epochLocal(s: string): number | null {
   return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000;
 }
 
-export type CallRow = {
+type CallRow = {
   startTime: string;
   transcription: string | null;
   trackerName: string;
@@ -244,11 +244,11 @@ export type CallRow = {
 // preferring a first_call and an untaken row. Each call is consumed once —
 // a repeat caller who redials within a minute must not have both calls
 // claimed by the same lead (a real case: two calls 48s apart, same number).
-export function selectCallForLead<T extends CallRow>(
+export function selectCallForLead(
   leadEpoch: number,
-  calls: T[],
+  calls: CallRow[],
   windowSec = MATCH_WINDOW_SECONDS,
-): { call: T | null; ambiguous: boolean } {
+): { call: CallRow | null; ambiguous: boolean } {
   const inWindow = calls.filter((c) => {
     if (c.consumed) return false;
     const t = epochLocal(c.startTime);
