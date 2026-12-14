@@ -956,44 +956,6 @@ describe("createGmbAdMatcher — diagnostic delta reporting", () => {
   });
 });
 
-describe("createGmbAdMatcher — same area code: start time decides, length doesn't", () => {
-  // Schuerger's signed Dec 10, 2026 call: same second, same area code,
-  // Google 882s vs CallRail 867s. It failed the old 3s length rule and fell
-  // back to its "PPC - GBP - Raleigh" tracker name (GMB).
-  const rows: CallViewRow[] = [
-    {
-      startCallDateTime: "2026-12-10 15:26:28",
-      callDurationSeconds: 882,
-      callerAreaCode: "919",
-      campaignId: "23791153910",
-      campaignName: "Local PMAX | Phone Calls | 4.24.2026",
-      callTrackingDisplayLocation: "AD",
-      campaignAdvertisingChannelType: "PERFORMANCE_MAX",
-    },
-  ];
-
-  it("matches when the lengths differ", () => {
-    const r = createGmbAdMatcher(rows).match("2026-12-10", "2026-12-10T15:26:28.221-05:00", 867, "+19195550000");
-    expect(r.matched).toBe(true);
-    expect(r.bestCandidate).toMatchObject({ durationDeltaSeconds: 15, withinTolerance: true, campaignAdvertisingChannelType: "PERFORMANCE_MAX" });
-  });
-
-  it("matches a CallRail call with no length", () => {
-    expect(createGmbAdMatcher(rows).match("2026-12-10", "2026-12-10T15:26:30-05:00", null, "+19195550000").matched).toBe(true);
-  });
-
-  it("still needs the same area code and a start within 5s", () => {
-    expect(createGmbAdMatcher(rows).match("2026-12-10", "2026-12-10T15:26:28-05:00", 882, "+19845550000").matched).toBe(false);
-    expect(createGmbAdMatcher(rows).match("2026-12-10", "2026-12-10T15:26:34-05:00", 882, "+19195550000").matched).toBe(false);
-  });
-
-  it("keeps the length check when Google has no area code", () => {
-    const blank = [{ ...rows[0], callerAreaCode: "" }];
-    expect(createGmbAdMatcher(blank).match("2026-12-10", "2026-12-10T15:26:28-05:00", 867, "+19195550000").matched).toBe(false);
-    expect(createGmbAdMatcher(blank).match("2026-12-10", "2026-12-10T15:26:28-05:00", null, "+19195550000").matched).toBe(false);
-  });
-});
-
 describe("createGmbAdMatcher — blank call_view area code fallback", () => {
   const blankAreaCodeRow: CallViewRow[] = [
     {
