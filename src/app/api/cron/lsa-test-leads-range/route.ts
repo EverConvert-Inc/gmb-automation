@@ -54,6 +54,52 @@ export async function GET(req: Request) {
       if (!cred) throw new Error("oauth credential row missing");
       const customer = getCustomer(decryptString(cred.refreshTokenEncrypted), customerId, client.loginCustomerId ?? undefined);
       const info = await customer.query(`SELECT customer.id, customer.descriptive_name, customer.time_zone, customer.currency_code FROM customer`);
+      if (url.searchParams.get("billing") === "1") {
+        // Billing read: which payments setup the account is on and, where it is
+        // invoiced monthly, Google's own invoices, to compare with reported cost.
+        const billing: Record<string, unknown> = {};
+        try {
+          const setups = await customer.query(`
+            SELECT billing_setup.resource_name, billing_setup.id, billing_setup.status,
+              billing_setup.payments_account, billing_setup.payments_account_info.payments_account_name,
+              billing_setup.payments_account_info.payments_profile_name, billing_setup.start_date_time, billing_setup.end_date_time
+            FROM billing_setup`);
+          billing.setups = setups.map((r) => r.billing_setup);
+          const invoices: unknown[] = [];
+          for (const r of setups) {
+            const name = r.billing_setup?.resource_name;
+            if (!name) continue;
+            for (const [year, month] of [["2026", "OCTOBER"], ["2026", "NOVEMBER"], ["2026", "DECEMBER"]] as const) {
+              try {
+                const res = await customer.invoices.listInvoices({
+                  customer_id: customerId,
+                  billing_setup: name,
+                  issue_year: year,
+                  issue_month: month,
+                } as never);
+                invoices.push({ billingSetup: name, year, month, invoices: (res as { invoices?: unknown[] }).invoices ?? [] });
+              } catch (err) {
+                invoices.push({ billingSetup: name, year, month, error: describeError(err) });
+              }
+            }
+          }
+          billing.invoices = invoices;
+        } catch (err) {
+          billing.setupError = describeError(err);
+        }
+        try {
+          const budgets = await customer.query(`
+            SELECT account_budget.id, account_budget.name, account_budget.status, account_budget.approved_start_date_time,
+              account_budget.approved_end_date_time, account_budget.amount_served_micros, account_budget.total_adjustments_micros,
+              account_budget.approved_spending_limit_micros
+            FROM account_budget`);
+          billing.accountBudgets = budgets.map((r) => r.account_budget);
+        } catch (err) {
+          billing.accountBudgetError = describeError(err);
+        }
+        accounts.push({ ...base, customer: info[0]?.customer ?? null, billing });
+        continue;
+      }
       const leads = await customer.query(`
         SELECT
           local_services_lead.id,
