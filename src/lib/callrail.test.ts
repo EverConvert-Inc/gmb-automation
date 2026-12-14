@@ -30,6 +30,72 @@ const TAG_CATEGORIES = [
   { label: "Signed", callrailTagName: "Signed", rollup: "real" as const },
 ];
 
+describe("pullCallsForCompany — CallRail's medium decides ad calls", () => {
+  beforeEach(() => {
+    process.env.CALLRAIL_API_KEY = "test-key";
+    process.env.CALLRAIL_ACCOUNT_ID = "AC1";
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.CALLRAIL_API_KEY;
+    delete process.env.CALLRAIL_ACCOUNT_ID;
+  });
+
+  // Schuerger's signed Dec 10, 2026 call: first call on "PPC - GBP - Raleigh"
+  // (GBP puts it under the GMB filter), CallRail source Google Ads / cpc,
+  // campaign = the id of the account's PMax campaign. Not in call_view's
+  // tolerance, so it used to land in GMB and drop out of signed cases.
+  const call = (over: Record<string, unknown>) => ({
+    id: "c1",
+    start_time: "2026-12-10T15:26:28-05:00",
+    duration: 867,
+    tags: ["Signed"],
+    source_name: "PPC - GBP - Raleigh",
+    first_call: true,
+    customer_phone_number: "+19195550000",
+    medium: "cpc",
+    campaign: "23791153910",
+    ...over,
+  });
+  const campaigns = [
+    { id: "23791153910", name: "Local PMAX | Phone Calls | 4.24.2026", type: "PERFORMANCE_MAX" },
+    { id: "111", name: "Raleigh Search", type: "SEARCH" },
+  ];
+  const pull = async (c: Record<string, unknown>, ownChannel: "PPC" | "LSA" = "PPC") => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockCallsResponse([c] as unknown as MockCall[])));
+    const [day] = await pullCallsForCompany("CO", "2026-12-10", "2026-12-10", ["PPC"], TAG_CATEGORIES, ["GBP", "GMB"], ownChannel, [], campaigns);
+    return day;
+  };
+
+  it("counts a cpc call as an ad call (PMax for a PMax campaign) whatever the tracker is named", async () => {
+    const day = await pull(call({}));
+    expect(day.channelBreakdown?.PMax?.rollupCounts.real).toBe(1);
+    expect(day.channelBreakdown?.GMB).toBeUndefined();
+    expect(day.signedCases).toBe(1);
+  });
+
+  it("PPC for a non-PMax campaign, a name, an unknown campaign or none; CPC in any case", async () => {
+    expect((await pull(call({ campaign: "111" }))).channelBreakdown?.PPC?.totalCalls).toBe(1);
+    expect((await pull(call({ campaign: "raleigh search", medium: "CPC" }))).channelBreakdown?.PPC?.totalCalls).toBe(1);
+    expect((await pull(call({ campaign: null, medium: "PPC" }))).channelBreakdown?.PPC?.totalCalls).toBe(1);
+  });
+
+  it("leaves GMB (search) and LSA (local) calls on a GMB number in GMB", async () => {
+    for (const medium of ["search", "local", "", null]) {
+      const day = await pull(call({ medium, campaign: null }));
+      expect(day.channelBreakdown?.GMB?.totalCalls).toBe(1);
+      expect(day.signedCases).toBe(0);
+    }
+  });
+
+  it("never applies in the LSA sync", async () => {
+    const day = await pull(call({}), "LSA");
+    expect(day.channelBreakdown?.PPC).toBeUndefined();
+    expect(day.channelBreakdown?.PMax).toBeUndefined();
+    expect(day.channelBreakdown?.GMB?.totalCalls).toBe(1);
+  });
+});
+
 describe("pullCallsForCompany — GMB/PMax reclassification", () => {
   beforeEach(() => {
     process.env.CALLRAIL_API_KEY = "test-key";

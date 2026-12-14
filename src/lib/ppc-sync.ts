@@ -286,6 +286,10 @@ export async function syncCallrailForClient(
       client.gmbCallrailNameFilters,
       "PPC",
       callViewRows,
+      await db
+        .select({ id: ppcCampaigns.googleAdsCampaignId, name: ppcCampaigns.name, type: ppcCampaigns.advertisingChannelType })
+        .from(ppcCampaigns)
+        .where(eq(ppcCampaigns.ppcClientId, ppcClientId)),
     );
 
     for (const r of rows) {

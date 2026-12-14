@@ -100,7 +100,10 @@ in-scope call is cross-referenced against Google Ads' `call_view` resource by
 timestamp/duration/area-code matching (`createGmbAdMatcher` in `callrail.ts`); the
 matched campaign's `advertising_channel_type` decides the channel
 (`PERFORMANCE_MAX` → "PMax", anything else ad-driven → "PPC"), overriding tracker-name
-classification. A non-match falls back to tracker-name classification.
+classification. A non-match that CallRail marks medium `cpc` (its Google Ads attribution; LSA is
+`local`, GMB `search`) is an ad call too — PMax if its campaign is one of the account's PMax
+campaigns — whatever the tracker is named ("PPC - GBP - …" numbers exist); PPC sync only.
+Otherwise it falls back to tracker-name classification.
 
 **LSA → Performance Max migration**: Google moves an LSA account by creating a new
 "Pay-per-lead-PMax-…" campaign (`PERFORMANCE_MAX` with

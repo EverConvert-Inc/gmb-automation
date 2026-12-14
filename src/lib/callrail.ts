@@ -58,7 +58,32 @@ type CallRailCall = {
   // renames and trailing whitespace. Confirmed live: joins 1:1 with
   // /trackers.json ids.
   tracker_id?: string | null;
+  // CallRail's own attribution of the call. medium is "cpc" for a Google
+  // Ads click (checked live Nov–Dec 2026: every source "Google Ads" call,
+  // and only those, had medium cpc/CPC), "local" for LSA, "search" for
+  // GMB, "direct", "organic", or empty ("Unknown Source"). campaign holds
+  // the Google Ads campaign's name on some accounts and its id on others.
+  medium?: string | null;
+  campaign?: string | null;
 };
+
+// CallRail says the call came from a paid Google Ads click. Its docs name
+// the value "PPC"; live accounts send "cpc" — both accepted, any case.
+export function isPaidSearchCall(call: Pick<CallRailCall, "medium">): boolean {
+  const m = (call.medium ?? "").trim().toLowerCase();
+  return m === "cpc" || m === "ppc";
+}
+
+export type AdCampaignRef = { id: string; name: string; type: string | null };
+
+// PMax when the call's campaign (name or id) is one of the account's
+// Performance Max campaigns, otherwise PPC.
+export function paidSearchChannel(campaign: string | null | undefined, adCampaigns: AdCampaignRef[]): "PPC" | "PMax" {
+  const c = (campaign ?? "").trim().toLowerCase();
+  if (!c) return "PPC";
+  const hit = adCampaigns.find((a) => a.id === c || a.name.trim().toLowerCase() === c);
+  return hit?.type === "PERFORMANCE_MAX" ? "PMax" : "PPC";
+}
 
 // A tracker's configured traffic source, keyed by tracker_id. Only the
 // `source.type` is kept — that's what says what the number is FOR (a Google
@@ -600,6 +625,9 @@ export async function pullCallsForCompany(
   // stays "GMB" (organic), which is the safe direction to fail in (never
   // overclaims ad attribution).
   callViewRows?: CallViewRow[],
+  // The account's Google Ads campaigns: tells PMax from PPC for a call
+  // CallRail marks cpc (see paidSearchChannel).
+  adCampaigns: AdCampaignRef[] = [],
 ): Promise<CallrailDailyTotals[]> {
   const accountId = await resolveAccountId();
   const calls: CallRailCall[] = [];
@@ -618,7 +646,7 @@ export async function pullCallsForCompany(
     // formatted, kept as a fallback.
     url.searchParams.set(
       "fields",
-      "tags,duration,source_name,formatted_tracking_source,first_call,customer_phone_number,direction,tracker_id",
+      "tags,duration,source_name,formatted_tracking_source,first_call,customer_phone_number,direction,tracker_id,medium,campaign",
     );
     const res = await fetch(url.toString(), { headers: authHeaders() });
     if (!res.ok) {
@@ -793,6 +821,13 @@ export async function pullCallsForCompany(
             "PERFORMANCE_MAX"
               ? "PMax"
               : "PPC";
+        } else if (ownChannel === "PPC" && isPaidSearchCall(call)) {
+          // CallRail itself says Google Ads (medium cpc) — an ad call
+          // whatever the tracker is named: "PPC - GBP - Raleigh" carries
+          // both words and was read as GMB, dropping Schuerger's signed
+          // Dec 10, 2026 PMax call from /ppc. LSA is "local", never cpc.
+          // PPC sync only: the LSA sync's buckets must never hold ad calls.
+          channel = paidSearchChannel(call.campaign, adCampaigns);
         } else if (isGmbTracker) {
           channel = "GMB";
         } else {
