@@ -1267,13 +1267,25 @@ async function aggregateKpis(from: string, to: string): Promise<PpcKpis> {
       })
       .from(ppcAdsDaily)
       .where(and(gte(ppcAdsDaily.date, from), sql`${ppcAdsDaily.date} <= ${to}`)),
+    // Only clients the report's table lists: active ones, plus inactive ones
+    // with ad data in the range. A paused client keeps the CallRail rows it
+    // synced while active; counting them here put its calls and signed cases
+    // in the totals with no row to explain them — double-counted when it
+    // shared a CallRail company with the client that replaced it.
     db
       .select({
         signedCases: ppcCallrailDaily.signedCases,
         tagCategoryBreakdown: ppcCallrailDaily.tagCategoryBreakdown,
       })
       .from(ppcCallrailDaily)
-      .where(and(gte(ppcCallrailDaily.date, from), sql`${ppcCallrailDaily.date} <= ${to}`)),
+      .innerJoin(ppcClients, eq(ppcClients.id, ppcCallrailDaily.ppcClientId))
+      .where(
+        and(
+          gte(ppcCallrailDaily.date, from),
+          sql`${ppcCallrailDaily.date} <= ${to}`,
+          sql`(${ppcClients.isActive} or exists (select 1 from ${ppcAdsDaily} where ${ppcAdsDaily.ppcClientId} = ${ppcClients.id} and ${ppcAdsDaily.date} >= ${from} and ${ppcAdsDaily.date} <= ${to}))`,
+        ),
+      ),
   ]);
   let signedCases = 0;
   let phoneCalls = 0;
