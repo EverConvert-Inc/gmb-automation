@@ -97,7 +97,7 @@ webhook) that redirects a call's signed/real classification to the date it was
 tracker name alone — tracker naming can't reliably separate ad-driven traffic from
 organic, since PMax can serve through the same Business Profile as organic GMB. Any
 in-scope call is cross-referenced against Google Ads' `call_view` resource by
-start-time + area-code matching (call length only when Google has no area code) (`createGmbAdMatcher` in `callrail.ts`); the
+timestamp/duration/area-code matching (`createGmbAdMatcher` in `callrail.ts`); the
 matched campaign's `advertising_channel_type` decides the channel
 (`PERFORMANCE_MAX` → "PMax", anything else ad-driven → "PPC"), overriding tracker-name
 classification. A non-match falls back to tracker-name classification.
