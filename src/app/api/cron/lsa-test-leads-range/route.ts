@@ -1,104 +1,96 @@
 import { NextResponse } from "next/server";
-import { inspect } from "node:util";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { oauthCredentials } from "@/lib/db/schema";
+import { lsaClients, oauthCredentials } from "@/lib/db/schema";
 import { decryptString } from "@/lib/crypto";
-import { pullLocalServicesLeads } from "@/lib/google-ads";
-import { daysAgoIsoEastern, todayIsoEastern } from "@/lib/date-utils";
+import { getCustomer } from "@/lib/google-ads";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const TEST_ACCOUNT_EMAIL = "accounts@everconvert.com";
-const TEST_CUSTOMER_ID = "7596762098";
-const TEST_LOGIN_CUSTOMER_ID = "6633117348";
-
 function checkCronAuth(req: Request): boolean {
   const expected = process.env.CRON_SECRET;
   if (!expected) return false;
-  const header = req.headers.get("authorization");
-  return header === `Bearer ${expected}`;
+  return req.headers.get("authorization") === `Bearer ${expected}`;
 }
 
-// Temporary diagnostic: pullLocalServicesLeads()'s arbitrary-range path
-// (creation_date_time BETWEEN '<from> 00:00:00' AND '<to> 23:59:59')
-// typechecks but has never been run live — lsa-test only ever exercised
-// DURING LAST_30_DAYS. This confirms the BETWEEN form actually returns
-// rows over an explicit 7-day window before lsa-sync.ts is built on top
-// of it. No DB writes. Delete once confirmed.
+function describeError(err: unknown): string {
+  const errors = (err as { errors?: Array<{ message?: string }> })?.errors;
+  if (Array.isArray(errors) && errors.length) return errors.map((e) => e?.message ?? "").join(" | ");
+  return err instanceof Error ? err.message : String(err);
+}
+
+// Temporary read-only diagnostic (CRON_SECRET, not in vercel.json): for the
+// LSA accounts in ?customers=, every lead created between ?from and ?to as
+// Google holds it (charged, credit state, type) and the account's daily cost
+// per campaign, so a dispute list can be checked lead by lead. No DB writes.
+// Delete once the November dispute numbers are confirmed.
 export async function GET(req: Request) {
   if (!checkCronAuth(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-
-  const toDate = todayIsoEastern();
-  const fromDate = daysAgoIsoEastern(6); // 7-day window, inclusive of today
-
-  try {
-    const cred = await db.query.oauthCredentials.findFirst({
-      where: and(
-        eq(oauthCredentials.provider, "google_ads"),
-        eq(oauthCredentials.accountEmail, TEST_ACCOUNT_EMAIL),
-      ),
-    });
-    if (!cred) {
-      return NextResponse.json(
-        {
-          error: `No google_ads oauth_credentials row found for ${TEST_ACCOUNT_EMAIL}`,
-        },
-        { status: 404 },
-      );
-    }
-
-    const refreshToken = decryptString(cred.refreshTokenEncrypted);
-    const rows = await pullLocalServicesLeads(
-      refreshToken,
-      TEST_CUSTOMER_ID,
-      TEST_LOGIN_CUSTOMER_ID,
-      fromDate,
-      toDate,
-    );
-
-    const totalLeads = rows.reduce(
-      (sum, r) => sum + r.phoneCallCount + r.messageCount + r.bookingCount,
-      0,
-    );
-
-    return NextResponse.json({
-      customerId: TEST_CUSTOMER_ID,
-      fromDate,
-      toDate,
-      dayCount: rows.length,
-      totalLeads,
-      rows,
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-
-    const rawErrors = (err as { errors?: unknown[] })?.errors;
-    const errors = Array.isArray(rawErrors)
-      ? rawErrors.map((item) => {
-          const e = (item ?? {}) as Record<string, unknown>;
-          return {
-            error_code: e.error_code ?? e.errorCode ?? null,
-            message: e.message ?? null,
-            trigger: e.trigger ?? null,
-            location: e.location ?? null,
-            details: e.details ?? null,
-          };
-        })
-      : null;
-
-    const inspected = inspect(err, {
-      depth: null,
-      getters: true,
-      showHidden: true,
-    });
-
-    return NextResponse.json(
-      { customerId: TEST_CUSTOMER_ID, fromDate, toDate, error: message, errors, inspected },
-      { status: 500 },
-    );
+  const url = new URL(req.url);
+  const customers = (url.searchParams.get("customers") ?? "").split(",").map((s) => s.replace(/\D/g, "")).filter(Boolean);
+  const from = url.searchParams.get("from") ?? "";
+  const to = url.searchParams.get("to") ?? "";
+  if (!customers.length || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    return NextResponse.json({ error: "customers, from, to required" }, { status: 400 });
   }
+
+  const accounts = [];
+  for (const customerId of customers) {
+    const clients = await db.select().from(lsaClients).where(eq(lsaClients.googleAdsCustomerId, customerId));
+    const client = clients.find((c) => c.googleAdsOauthTokenId) ?? clients[0];
+    const base = {
+      customerId,
+      clients: clients.map((c) => ({ name: c.name, isActive: c.isActive, loginCustomerId: c.loginCustomerId })),
+    };
+    if (!client?.googleAdsOauthTokenId) {
+      accounts.push({ ...base, error: "no lsa_clients row with a Google connection for this customer id" });
+      continue;
+    }
+    try {
+      const cred = await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, client.googleAdsOauthTokenId) });
+      if (!cred) throw new Error("oauth credential row missing");
+      const customer = getCustomer(decryptString(cred.refreshTokenEncrypted), customerId, client.loginCustomerId ?? undefined);
+      const info = await customer.query(`SELECT customer.id, customer.descriptive_name, customer.time_zone, customer.currency_code FROM customer`);
+      const leads = await customer.query(`
+        SELECT
+          local_services_lead.id,
+          local_services_lead.lead_type,
+          local_services_lead.lead_status,
+          local_services_lead.lead_charged,
+          local_services_lead.lead_feedback_submitted,
+          local_services_lead.creation_date_time,
+          local_services_lead.category_id,
+          local_services_lead.service_id,
+          local_services_lead.credit_details.credit_state,
+          local_services_lead.credit_details.credit_state_last_update_date_time
+        FROM local_services_lead
+        WHERE local_services_lead.creation_date_time BETWEEN '${from} 00:00:00' AND '${to} 23:59:59'
+      `);
+      const cost = await customer.query(`
+        SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status, segments.date, metrics.cost_micros
+        FROM campaign
+        WHERE segments.date BETWEEN '${from}' AND '${to}'
+      `);
+      accounts.push({
+        ...base,
+        customer: info[0]?.customer ?? null,
+        leadCount: leads.length,
+        leads: leads.map((r) => r.local_services_lead),
+        cost: cost.map((r) => ({
+          campaignId: String(r.campaign?.id ?? ""),
+          name: r.campaign?.name,
+          channel: r.campaign?.advertising_channel_type,
+          status: r.campaign?.status,
+          date: r.segments?.date,
+          costMicros: String(r.metrics?.cost_micros ?? 0),
+        })),
+      });
+    } catch (err) {
+      accounts.push({ ...base, error: describeError(err) });
+    }
+  }
+  return NextResponse.json({ from, to, accounts });
 }
