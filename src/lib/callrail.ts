@@ -335,6 +335,13 @@ export type CallrailSignedCandidate = {
 // report them alongside real match deltas, rather than the audit
 // silently assuming different numbers than production actually uses.
 export const AD_MATCH_TIME_TOLERANCE_SECONDS = 5;
+// Only applied when call_view's row has no area code. With the area code
+// matching, the start time alone decides: checked live (Nov 1–Dec 14, 2026,
+// Schuerger + Weinstein) 176 of 178 Google ad calls had a CallRail call
+// starting within seconds from the same area code, but ~1 in 8 of those
+// differed in length by more than 3s — Google's call is often longer
+// (by 15s to 14 min), e.g. Schuerger's signed Dec 10 PMax call (882s vs
+// CallRail's 867s) — and fell back to its tracker's name.
 export const AD_MATCH_DURATION_TOLERANCE_SECONDS = 3;
 
 // call_view rows can genuinely have a blank caller_area_code (confirmed
@@ -401,8 +408,8 @@ export type GmbAdMatchResult = {
     durationDeltaSeconds: number;
     withinTolerance: boolean;
     alreadyConsumed: boolean;
-    // Whether this candidate's call_view row had a real area code (5s/3s
-    // tolerance applied) or was blank (tighter 2s/1s tolerance applied).
+    // Whether this candidate's call_view row had a real area code (5s start
+    // time, length not compared) or was blank (2s start time, 3s length).
     callViewAreaCodeAvailable: boolean;
     campaignId: string;
     campaignName: string;
@@ -428,7 +435,7 @@ export function createGmbAdMatcher(callViewRows: CallViewRow[]) {
     callerPhone: string | null | undefined,
   ): GmbAdMatchResult {
     const areaCode = parseAreaCode(callerPhone);
-    if (!areaCode || callDurationSeconds === null) {
+    if (!areaCode) {
       return { matched: false, areaCode };
     }
     const localTime = extractLocalTimeOfDay(callStartTime);
@@ -466,17 +473,18 @@ export function createGmbAdMatcher(callViewRows: CallViewRow[]) {
       const rowSeconds = timeOfDaySeconds(rowTime);
       if (rowSeconds === null) continue;
       const timeDelta = Math.abs(rowSeconds - callSeconds);
-      const durationDelta = Math.abs(
-        entry.row.callDurationSeconds - callDurationSeconds,
-      );
+      const durationDelta =
+        callDurationSeconds === null
+          ? Number.POSITIVE_INFINITY
+          : Math.abs(entry.row.callDurationSeconds - callDurationSeconds);
       const timeTolerance = areaCodeAvailable
         ? AD_MATCH_TIME_TOLERANCE_SECONDS
         : AD_MATCH_TIME_TOLERANCE_SECONDS_NO_AREA_CODE;
-      const durationTolerance = areaCodeAvailable
-        ? AD_MATCH_DURATION_TOLERANCE_SECONDS
-        : AD_MATCH_DURATION_TOLERANCE_SECONDS_NO_AREA_CODE;
+      // Same area code + start time is the match; length only backs up a
+      // row with no area code (see AD_MATCH_DURATION_TOLERANCE_SECONDS).
       const withinTolerance =
-        timeDelta <= timeTolerance && durationDelta <= durationTolerance;
+        timeDelta <= timeTolerance &&
+        (areaCodeAvailable || durationDelta <= AD_MATCH_DURATION_TOLERANCE_SECONDS_NO_AREA_CODE);
       const candidate: Candidate = {
         entry,
         timeDelta,
