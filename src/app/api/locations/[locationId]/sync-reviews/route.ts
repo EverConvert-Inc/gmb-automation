@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { locations, oauthCredentials } from "@/lib/db/schema";
-import { postPollFailureAlert, postTakedownAlert } from "@/lib/alerts";
+import { postPollFailureAlert, postStaleReviewAlert, postTakedownAlert } from "@/lib/alerts";
 import { findGbpLocationByPlaceId } from "@/lib/gbp";
 import { pullPerformanceForLocation } from "@/lib/performance";
 import { LocationPollError, pollReviewsForLocation } from "@/lib/reviews";
@@ -78,6 +78,9 @@ export async function POST(
     for (const t of reviewResult.confirmedTakedowns) {
       await postTakedownAlert({ locationName: location.name, ...t });
       takedownsConfirmed++;
+    }
+    if (reviewResult.staleReviewFlag) {
+      await postStaleReviewAlert(reviewResult.staleReviewFlag);
     }
   } catch (err) {
     if (err instanceof LocationPollError && err.justCrossedAlertThreshold) {

@@ -23,6 +23,18 @@ import { buildGbpPlaceIndex, fetchReviews, getAccessToken, GbpHttpError, type Gb
 // poll after this window has passed.
 export const TAKEDOWN_CONFIRM_MINUTES = 60;
 
+// Review-velocity guard: a location that hasn't picked up a new, still-live
+// review in at least this many days is flagged as "not getting reviews." The
+// client expectation for these (mostly law-firm) profiles is a steady review
+// drip; a full week of silence is the point where someone should nudge the
+// client's review-request flow. Measured from the newest *live* review's
+// post date (a review that was itself taken down doesn't count as recent
+// activity), not from when we started tracking. A location with no reviews at
+// all is deliberately NOT flagged by this rule — there's no last-review date
+// to measure a gap from, and brand-new/never-reviewed listings would only
+// create onboarding noise; they already read as "0 reviews" everywhere else.
+export const REVIEW_STALE_DAYS = 7;
+
 // Mapping from a location's pollFrequency to how long to wait before the
 // next successful poll. "manual" is used by listLocationsDueForPolling to
 // exclude a location from automatic polling entirely.
@@ -86,6 +98,19 @@ export type ConfirmedTakedown = {
   // The business's public Google Maps listing — not a link to the review
   // itself (GBP's v4 reviews API exposes no per-review URL). Null for
   // locations onboarded before this field existed; there's no backfill job.
+  mapsUrl: string | null;
+};
+
+// Emitted the single poll a location first crosses REVIEW_STALE_DAYS of review
+// silence (not on subsequent polls while it stays stale — reviewStaleAlertedAt
+// gates that). The cron turns this into one Slack alert.
+export type StaleReviewFlag = {
+  locationId: string;
+  locationName: string;
+  clientName: string;
+  lastReviewAt: Date;
+  daysSinceLastReview: number;
+  reviewCount: number;
   mapsUrl: string | null;
 };
 
@@ -163,6 +188,7 @@ export async function pollReviewsForLocation(locationId: string): Promise<{
     reviewCreatedAt: string;
   }>;
   confirmedTakedowns: ConfirmedTakedown[];
+  staleReviewFlag: StaleReviewFlag | null;
 }> {
   const location = await db.query.locations.findFirst({
     where: eq(locations.id, locationId),
@@ -324,17 +350,62 @@ export async function pollReviewsForLocation(locationId: string): Promise<{
         freshIds,
         now,
       });
+    // Resolved at most once, shared by the takedown and stale-review payloads
+    // below so a poll that produces both doesn't look the client up twice.
+    let clientName: string | null = null;
+    const resolveClientName = async (): Promise<string> => {
+      if (clientName === null) {
+        const clientRow = await db.query.clients.findFirst({
+          where: eq(clients.id, location.clientId),
+          columns: { name: true },
+        });
+        clientName = clientRow?.name ?? "Unknown client";
+      }
+      return clientName;
+    };
+
     let confirmedTakedowns: ConfirmedTakedown[] = [];
     if (rawTakedowns.length > 0) {
-      const clientRow = await db.query.clients.findFirst({
-        where: eq(clients.id, location.clientId),
-        columns: { name: true },
-      });
+      const name = await resolveClientName();
       confirmedTakedowns = rawTakedowns.map((t) => ({
         ...t,
-        clientName: clientRow?.name ?? "Unknown client",
+        clientName: name,
         mapsUrl: location.placeGoogleMapsUri,
       }));
+    }
+
+    // Recompute today's aggregates first — this is where the newest live
+    // review's date comes from — then decide the stale-review flag from it.
+    const metrics = await upsertDailyMetricsForToday(locationId);
+
+    // isStale: a location that has at least one live review, whose newest one
+    // is REVIEW_STALE_DAYS or more old. Measured straight off lastReviewAt
+    // rather than the floored daysSinceLastReview so the week boundary is
+    // exact. reviewStaleAlertedAt gates the Slack alert to once per episode:
+    // set it the first stale poll (and hand the cron a flag to post), clear it
+    // the poll a fresh review brings the location back under the threshold.
+    const staleCutoff = new Date(now.getTime() - REVIEW_STALE_DAYS * 86_400_000);
+    const isStale =
+      metrics.reviewCount > 0 &&
+      metrics.lastReviewAt !== null &&
+      metrics.lastReviewAt <= staleCutoff;
+    const wasFlagged = location.reviewStaleAlertedAt !== null;
+    let staleReviewFlag: StaleReviewFlag | null = null;
+    // undefined = leave reviewStaleAlertedAt untouched; a value writes it.
+    let reviewStaleAlertedAtUpdate: Date | null | undefined = undefined;
+    if (isStale && !wasFlagged) {
+      reviewStaleAlertedAtUpdate = now;
+      staleReviewFlag = {
+        locationId,
+        locationName: location.name,
+        clientName: await resolveClientName(),
+        lastReviewAt: metrics.lastReviewAt!,
+        daysSinceLastReview: metrics.daysSinceLastReview ?? REVIEW_STALE_DAYS,
+        reviewCount: metrics.reviewCount,
+        mapsUrl: location.placeGoogleMapsUri,
+      };
+    } else if (!isStale && wasFlagged) {
+      reviewStaleAlertedAtUpdate = null;
     }
 
     await db
@@ -345,6 +416,9 @@ export async function pollReviewsForLocation(locationId: string): Promise<{
         lastPollErrorAt: null,
         consecutivePollFailures: 0,
         nextPollAfter: nextSuccessPollDate(location.pollFrequency, now),
+        ...(reviewStaleAlertedAtUpdate !== undefined
+          ? { reviewStaleAlertedAt: reviewStaleAlertedAtUpdate }
+          : {}),
         // partialSweepCount is cumulative — never reset here, only bumped
         // when this specific poll actually tripped the guard, so it answers
         // "how often has this ever fired" without needing Cloud Console.
@@ -358,9 +432,7 @@ export async function pollReviewsForLocation(locationId: string): Promise<{
       })
       .where(eq(locations.id, locationId));
 
-    await upsertDailyMetricsForToday(locationId);
-
-    return { ingested: fresh.length, newLowRated, confirmedTakedowns };
+    return { ingested: fresh.length, newLowRated, confirmedTakedowns, staleReviewFlag };
   } catch (err) {
     const now = new Date();
     const nextFailures = location.consecutivePollFailures + 1;
@@ -513,7 +585,11 @@ async function detectAndConfirmTakedowns({
   return { confirmed, partialSweepDetected: suspiciousPartialSweep, partialSweepDetail };
 }
 
-export async function upsertDailyMetricsForToday(locationId: string) {
+export async function upsertDailyMetricsForToday(locationId: string): Promise<{
+  lastReviewAt: Date | null;
+  daysSinceLastReview: number | null;
+  reviewCount: number;
+}> {
   const today = new Date().toISOString().slice(0, 10);
   const cutoff30 = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const cutoff90 = new Date(Date.now() - 90 * 86_400_000).toISOString();
@@ -576,4 +652,10 @@ export async function upsertDailyMetricsForToday(locationId: string) {
         daysSinceLastReview,
       },
     });
+
+  return {
+    lastReviewAt: lastReviewAt ? new Date(lastReviewAt) : null,
+    daysSinceLastReview,
+    reviewCount: agg[0]?.count ?? 0,
+  };
 }

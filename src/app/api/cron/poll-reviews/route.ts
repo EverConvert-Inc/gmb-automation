@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { listLocationsDueForPolling } from "@/lib/queries";
 import { LocationPollError, pollReviewsForLocation } from "@/lib/reviews";
-import { postPollFailureAlert, postSlackAlert, postTakedownAlert } from "@/lib/alerts";
+import {
+  postPollFailureAlert,
+  postSlackAlert,
+  postStaleReviewAlert,
+  postTakedownAlert,
+} from "@/lib/alerts";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -22,6 +27,7 @@ export async function GET(req: Request) {
   let totalIngested = 0;
   let totalAlerts = 0;
   let totalTakedowns = 0;
+  let totalStaleFlags = 0;
   const errors: Array<{ locationId: string; error: string }> = [];
 
   for (const loc of due) {
@@ -36,6 +42,10 @@ export async function GET(req: Request) {
       for (const t of result.confirmedTakedowns) {
         await postTakedownAlert({ locationName: loc.name, ...t });
         totalTakedowns++;
+      }
+      if (result.staleReviewFlag) {
+        await postStaleReviewAlert(result.staleReviewFlag);
+        totalStaleFlags++;
       }
     } catch (err) {
       errors.push({ locationId: loc.id, error: (err as Error).message });
@@ -55,6 +65,7 @@ export async function GET(req: Request) {
     ingested: totalIngested,
     alertsSent: totalAlerts,
     takedownsConfirmed: totalTakedowns,
+    staleReviewFlags: totalStaleFlags,
     errors,
   });
 }

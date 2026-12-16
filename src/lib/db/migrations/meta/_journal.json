@@ -498,6 +498,13 @@
       "when": 1796765849353,
       "tag": "0070_ppc_google_ads_login_customer",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797448895598,
+      "tag": "0071_review_stale_alert",
+      "breakpoints": true
     }
   ]
 }

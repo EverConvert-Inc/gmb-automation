@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { locations, oauthCredentials } from "@/lib/db/schema";
-import { postPollFailureAlert, postTakedownAlert } from "@/lib/alerts";
+import { postPollFailureAlert, postStaleReviewAlert, postTakedownAlert } from "@/lib/alerts";
 import { dispatchWithConcurrency } from "@/lib/dataforseo";
 import { findGbpLocationByPlaceId } from "@/lib/gbp";
 import { pullPerformanceForLocation } from "@/lib/performance";
@@ -75,6 +75,9 @@ async function syncOneLocation(
     for (const t of r.confirmedTakedowns) {
       await postTakedownAlert({ locationName: loc.name, ...t });
       result.takedownsConfirmed++;
+    }
+    if (r.staleReviewFlag) {
+      await postStaleReviewAlert(r.staleReviewFlag);
     }
   } catch (err) {
     result.error = (err as Error).message;

@@ -1,0 +1,1 @@
+ALTER TABLE "locations" ADD COLUMN "review_stale_alerted_at" timestamp with time zone;

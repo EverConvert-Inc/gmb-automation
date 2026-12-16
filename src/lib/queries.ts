@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import {
   clients,
@@ -1614,4 +1614,70 @@ export async function listTakedownAlerts(
     .offset((pagination.page - 1) * pagination.pageSize);
 
   return { rows, totalCount };
+}
+
+export type StaleReviewRow = {
+  locationId: string;
+  locationName: string;
+  clientId: string;
+  clientName: string;
+  clientSlug: string;
+  flaggedAt: Date;
+  lastReviewAt: Date | null;
+  reviewCount: number;
+  mapsUrl: string | null;
+};
+
+// Cross-client list of locations currently flagged as not getting reviews —
+// i.e. reviewStaleAlertedAt is set, which the poll keeps in step with live
+// staleness (set when a location crosses REVIEW_STALE_DAYS of silence, cleared
+// the poll a new review arrives). Companion to listTakedownAlerts on the
+// /takedowns page. lastReviewAt/reviewCount are read live from the reviews
+// table (live reviews only, matching how the flag itself is decided) rather
+// than from a daily-metrics snapshot, so the "last review" shown is current.
+export async function listStaleReviewLocations(): Promise<StaleReviewRow[]> {
+  const flagged = await db
+    .select({
+      locationId: locations.id,
+      locationName: locations.name,
+      clientId: clients.id,
+      clientName: clients.name,
+      clientSlug: clients.slug,
+      flaggedAt: locations.reviewStaleAlertedAt,
+      mapsUrl: locations.placeGoogleMapsUri,
+    })
+    .from(locations)
+    .innerJoin(clients, eq(locations.clientId, clients.id))
+    .where(and(eq(locations.status, "active"), isNotNull(locations.reviewStaleAlertedAt)))
+    .orderBy(desc(locations.reviewStaleAlertedAt));
+
+  if (flagged.length === 0) return [];
+
+  const ids = flagged.map((f) => f.locationId);
+  const agg = await db
+    .select({
+      locationId: reviews.locationId,
+      lastReviewAt: sql<Date | null>`max(${reviews.createdAt})`,
+      reviewCount: sql<number>`count(${reviews.id})::int`,
+    })
+    .from(reviews)
+    .where(and(inArray(reviews.locationId, ids), isNull(reviews.missingSinceAt)))
+    .groupBy(reviews.locationId);
+  const aggByLocation = new Map(agg.map((a) => [a.locationId, a]));
+
+  return flagged.map((f) => {
+    const a = aggByLocation.get(f.locationId);
+    return {
+      locationId: f.locationId,
+      locationName: f.locationName,
+      clientId: f.clientId,
+      clientName: f.clientName,
+      clientSlug: f.clientSlug,
+      // Non-null in practice: the flag is only ever set with a timestamp.
+      flaggedAt: f.flaggedAt!,
+      lastReviewAt: a?.lastReviewAt ? new Date(a.lastReviewAt) : null,
+      reviewCount: a?.reviewCount ?? 0,
+      mapsUrl: f.mapsUrl,
+    };
+  });
 }

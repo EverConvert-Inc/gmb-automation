@@ -88,6 +88,16 @@ export const locations = pgTable(
     partialSweepCount: integer("partial_sweep_count").notNull().default(0),
     lastPartialSweepAt: timestamp("last_partial_sweep_at", { withTimezone: true }),
     lastPartialSweepDetail: text("last_partial_sweep_detail"),
+    // Review-velocity ("stale") flag state. Set on the poll a location first
+    // crosses REVIEW_STALE_DAYS with no new still-live review, and cleared the
+    // poll a new review brings it back under the threshold — so it both
+    // dedupes the Slack alert (fire once per stale episode, not every poll)
+    // and doubles as "is this location currently flagged as stale" for the
+    // /takedowns velocity section. Null = not currently flagged. A location
+    // with zero live reviews is never flagged by this rule (there's no "last
+    // review" to measure a gap from) — see evaluateReviewStaleness in
+    // src/lib/reviews.ts.
+    reviewStaleAlertedAt: timestamp("review_stale_alerted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

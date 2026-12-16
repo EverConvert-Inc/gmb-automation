@@ -159,6 +159,59 @@ export async function postTakedownAlert(payload: {
   });
 }
 
+// Fired once per stale episode — the single poll a location first crosses
+// REVIEW_STALE_DAYS with no new live review (see evaluateReviewStaleness/
+// reviewStaleAlertedAt in reviews.ts). Not re-sent while the location stays
+// stale; it goes quiet on its own once a fresh review lands. This is the
+// review-velocity companion to the takedown alert: takedowns catch reviews
+// disappearing, this catches reviews never arriving.
+export async function postStaleReviewAlert(payload: {
+  locationName: string;
+  clientName: string;
+  lastReviewAt: Date;
+  daysSinceLastReview: number;
+  reviewCount: number;
+  mapsUrl: string | null;
+}): Promise<void> {
+  const webhook = process.env.SLACK_WEBHOOK_URL;
+  if (!webhook) return;
+  const blocks = [
+    {
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `:hourglass_flowing_sand: *No new reviews in ${payload.daysSinceLastReview} days — ${payload.clientName} / ${payload.locationName}*\nThis Business Profile hasn't picked up a new review in over a week. Nudge the client's review-request flow.`,
+      },
+    },
+    {
+      type: "context",
+      elements: [
+        {
+          type: "mrkdwn",
+          text: `Last review ${payload.lastReviewAt.toISOString().slice(0, 10)} · ${payload.reviewCount} review${payload.reviewCount === 1 ? "" : "s"} total`,
+        },
+      ],
+    },
+    ...(payload.mapsUrl
+      ? [
+          {
+            type: "section",
+            text: {
+              type: "mrkdwn",
+              text: `<${payload.mapsUrl}|Open ${payload.locationName} on Google Maps>`,
+            },
+          },
+        ]
+      : []),
+  ];
+
+  await fetch(webhook, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ blocks }),
+  });
+}
+
 // Fired when CallRail delivers a "Call Modified" event for a company that
 // has no webhook secret on file (see callrailWebhookSecrets in schema.ts).
 // The receiver answers 200 rather than 404 in that case specifically so
