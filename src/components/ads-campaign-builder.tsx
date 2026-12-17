@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/ui/section-card";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { decodeBuildFile, type BuildIssue, type PlanAd, type PlanAdGroup, type PlanCampaign, type PlanNegative } from "@/lib/ads-build-csv";
+import { decodeBuildFile, type BuildIssue, type BuildMode, type PlanAd, type PlanAdGroup, type PlanCampaign, type PlanNegative } from "@/lib/ads-build-csv";
 import { locationLabel } from "@/lib/ads-build-ops";
 import type { BuildCheck, BuildNote, BuildResult, GoogleIssue, PolicyGroup } from "@/lib/google-ads-build";
 import { cn } from "@/lib/utils";
@@ -34,7 +34,7 @@ type Phase =
   | { kind: "checking"; fileName: string }
   | { kind: "checked"; fileName: string; text: string; check: BuildCheck; confirm: boolean; createError?: string; createUnknown?: boolean }
   | { kind: "creating"; fileName: string; text: string; check: BuildCheck }
-  | { kind: "created"; fileName: string; check: BuildCheck; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[] };
+  | { kind: "created"; fileName: string; check: BuildCheck; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[]; toFix: GoogleIssue[] };
 
 const INT = new Intl.NumberFormat("en-US");
 
@@ -81,6 +81,7 @@ function IssueList({ issues }: { issues: Array<BuildIssue | (GoogleIssue & { lev
 
 export function CampaignBuilder({ clientId, customerId }: { clientId: string; customerId: string }) {
   const [phase, setPhase] = useState<Phase>({ kind: "pick" });
+  const [mode, setMode] = useState<BuildMode>("all");
   const [dragging, setDragging] = useState(false);
 
   async function readFile(file: File) {
@@ -98,13 +99,14 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
     await runCheck(file.name, text);
   }
 
-  async function runCheck(fileName: string, text: string) {
+  async function runCheck(fileName: string, text: string, m: BuildMode = mode) {
+    setMode(m);
     setPhase({ kind: "checking", fileName });
     try {
       const res = await fetch(`/api/ads/${clientId}/new-campaigns`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "check", file: text }),
+        body: JSON.stringify({ action: "check", file: text, mode: m }),
       });
       const body = (await res.json().catch(() => ({}))) as { check?: BuildCheck; error?: string };
       if (!res.ok || !body.check) throw new Error(body.error ?? `HTTP ${res.status}`);
@@ -122,12 +124,12 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
       const res = await fetch(`/api/ads/${clientId}/new-campaigns`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create", file: text, fingerprint: check.fingerprint, exemptions: check.exemptions }),
+        body: JSON.stringify({ action: "create", file: text, mode: check.mode, fingerprint: check.fingerprint, exemptions: check.exemptions }),
       });
       const body = (await res.json().catch(() => ({}))) as { result?: BuildResult; error?: string };
       const r = body.result;
       if (r?.ok) {
-        setPhase({ kind: "created", fileName, check, campaigns: r.campaigns, operationCount: r.operationCount, notBuilt: r.notBuilt });
+        setPhase({ kind: "created", fileName, check, campaigns: r.campaigns, operationCount: r.operationCount, notBuilt: r.notBuilt, toFix: r.toFix });
         return;
       }
       // After any refused create, the build must be checked again (and
@@ -214,6 +216,7 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
               </div>
             )}
           </label>
+          <ModeChoice mode={mode} onChange={setMode} disabled={busy} />
           <ul className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-3">
             <li className="flex items-start gap-2">
               <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
@@ -236,8 +239,11 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
   const { check } = phase;
   const account = check.account;
   const accountLabel = account ? `${account.name} (${customerId})` : customerId;
-  const errors = check.plan.issues.filter((i) => i.level === "error");
-  const warnings = check.plan.issues.filter((i) => i.level === "warning");
+  // What won't be built: errors, plus flagged items in "clean only" mode.
+  // In "everything" mode flagged items are built and listed to fix.
+  const errors = check.plan.issues.filter((i) => i.level === "error" || (check.mode === "clean" && i.flag));
+  const toFix = check.mode === "all" ? check.plan.issues.filter((i) => i.flag) : [];
+  const warnings = check.plan.issues.filter((i) => i.level === "warning" && !i.flag);
   const currency = account?.currency ?? "USD";
   const c = check.counts;
   const usesMaxConv = check.plan.campaigns.some((x) => x.bidding === "MAXIMIZE_CONVERSIONS");
@@ -270,6 +276,14 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
         )}
       </div>
 
+      {phase.kind === "checked" && (
+        <ModeChoice
+          mode={check.mode}
+          onChange={(m) => m !== check.mode && void runCheck(phase.fileName, phase.text, m)}
+          note="Switching checks the build again with Google."
+        />
+      )}
+
       {phase.kind === "created" ? (
         <Banner tone="success" title={`Created ${phase.campaigns.length} campaign${phase.campaigns.length === 1 ? "" : "s"} in ${accountLabel} — all Paused`}>
           <ul className="mt-1 space-y-0.5">
@@ -285,11 +299,18 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
         </Banner>
       ) : null}
       {phase.kind === "created" ? (
-        phase.notBuilt.length > 0 && (
-          <Banner tone="warning" title={`${phase.notBuilt.length} item${phase.notBuilt.length === 1 ? " wasn't" : "s weren't"} built — add or fix in Google Ads`}>
-            <IssueList issues={phase.notBuilt} />
-          </Banner>
-        )
+        <>
+          {phase.notBuilt.length > 0 && (
+            <Banner tone="warning" title={`${phase.notBuilt.length} item${phase.notBuilt.length === 1 ? " wasn't" : "s weren't"} built — add or fix in Google Ads`}>
+              <IssueList issues={phase.notBuilt} />
+            </Banner>
+          )}
+          {phase.toFix.length > 0 && (
+            <Banner tone="warning" title={`${phase.toFix.length} built item${phase.toFix.length === 1 ? "" : "s"} to fix before enabling`}>
+              <IssueList issues={phase.toFix} />
+            </Banner>
+          )}
+        </>
       ) : (
         <>
           {phase.kind === "checked" && phase.createError && (
@@ -332,6 +353,11 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
             </Banner>
           )}
         </>
+      )}
+      {toFix.length > 0 && phase.kind !== "created" && (
+        <Banner tone="warning" title={`${toFix.length} item${toFix.length === 1 ? "" : "s"} will be built but look wrong — fix before enabling`}>
+          <IssueList issues={toFix} />
+        </Banner>
       )}
       {warnings.length > 0 && phase.kind !== "created" && (
         <Banner tone="warning" title={`${warnings.length} thing${warnings.length === 1 ? "" : "s"} to look at (not blocking)`}>
@@ -392,6 +418,40 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+const MODES: Array<{ key: BuildMode; label: string; detail: string }> = [
+  { key: "all", label: "Build everything Google accepts", detail: "Items that look wrong are built too and listed to fix before enabling." },
+  { key: "clean", label: "Build only clean items", detail: "Items that look wrong are left out and listed to add by hand." },
+];
+
+function ModeChoice({ mode, onChange, disabled, note }: { mode: BuildMode; onChange: (m: BuildMode) => void; disabled?: boolean; note?: string }) {
+  return (
+    <div>
+      <div role="radiogroup" aria-label="What to build" className="grid gap-2 sm:grid-cols-2">
+        {MODES.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            role="radio"
+            aria-checked={mode === m.key}
+            disabled={disabled}
+            onClick={() => onChange(m.key)}
+            className={cn(
+              "rounded-lg border px-4 py-3 text-left transition-colors disabled:opacity-50",
+              mode === m.key ? "border-brand bg-brand/10" : "border-border bg-card hover:border-foreground/40",
+            )}
+          >
+            <div className="text-sm font-medium">{m.label}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{m.detail}</div>
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Either way, anything Google refuses is left out and listed, and every campaign is created Paused.{note ? ` ${note}` : ""}
+      </p>
     </div>
   );
 }

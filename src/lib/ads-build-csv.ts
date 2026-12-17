@@ -11,7 +11,9 @@
 
 export type IssueLevel = "error" | "warning";
 // row = the spreadsheet row number (header is row 1), null = file-wide.
-export type BuildIssue = { row: number | null; level: IssueLevel; message: string };
+// flag: Google would accept the item, but it's probably wrong — built in
+// "everything" mode (listed to fix), left out in "clean only" mode.
+export type BuildIssue = { row: number | null; level: IssueLevel; message: string; flag?: boolean };
 
 export type MatchType = "EXACT" | "PHRASE" | "BROAD";
 export type EntityStatus = "ENABLED" | "PAUSED";
@@ -355,6 +357,7 @@ export function parseBuildFile(text: string): BuildPlan {
   const issues: BuildIssue[] = [];
   const err = (row: number | null, message: string) => issues.push({ row, level: "error", message });
   const warn = (row: number | null, message: string) => issues.push({ row, level: "warning", message });
+  const flag = (row: number, message: string) => issues.push({ row, level: "warning", message, flag: true });
 
   const table = parseDelimited(text);
   if (table.length < 2) {
@@ -425,7 +428,7 @@ export function parseBuildFile(text: string): BuildPlan {
   }
 
   for (const [col, row] of unsupported) {
-    err(row, `Column "${col}" isn't supported by the builder yet, and it has values. Remove the column (or its values) so nothing in the file is skipped.`);
+    err(row, `Column "${col}" isn't supported by the builder yet, so its values aren't built — set them in Google Ads.`);
   }
 
   // Pass 1: campaigns.
@@ -684,11 +687,11 @@ export function parseBuildFile(text: string): BuildPlan {
   for (const c of campaigns.values()) {
     if (c.fileStatus === "ENABLED") warn(c.row, `"${c.name}" is Enabled in the file — it will be created Paused.`);
     if (c.locations.length === 0) err(c.row, `"${c.name}" has no locations. Without one it would target every country.`);
-    if (c.adGroups.length === 0) warn(c.row, `"${c.name}" has no ad groups.`);
+    if (c.adGroups.length === 0) flag(c.row, `"${c.name}" has no ad groups.`);
     if (c.networks.display) warn(c.row, `"${c.name}" includes the Display Network.`);
     for (const g of c.adGroups) {
-      if (g.keywords.length === 0) warn(g.row, `Ad group "${g.name}" has no keywords.`);
-      if (g.ads.length === 0) warn(g.row, `Ad group "${g.name}" has no ads, so it can't serve.`);
+      if (g.keywords.length === 0) flag(g.row, `Ad group "${g.name}" has no keywords.`);
+      if (g.ads.length === 0) flag(g.row, `Ad group "${g.name}" has no ads, so it can't serve.`);
       const enabledAds = g.ads.filter((a) => a.status === "ENABLED").length;
       if (enabledAds > LIMITS.enabledAdsPerAdGroup) {
         err(g.row, `Ad group "${g.name}" has ${enabledAds} enabled responsive search ads — Google allows ${LIMITS.enabledAdsPerAdGroup}.`);
@@ -703,7 +706,7 @@ export function parseBuildFile(text: string): BuildPlan {
       for (const k of g.keywords) {
         const blocker = [...c.negatives, ...g.negatives].find((n) => negativeBlocks(n, k.text));
         if (blocker) {
-          warn(k.row, `Keyword "${k.text}" in "${g.name}" is blocked by the negative "${blocker.text}" (${blocker.match.toLowerCase()}, row ${blocker.row}).`);
+          flag(k.row, `Keyword "${k.text}" in "${g.name}" is blocked by the negative "${blocker.text}" (${blocker.match.toLowerCase()}, row ${blocker.row}).`);
         }
       }
     }
@@ -758,4 +761,61 @@ export function planCounts(plan: BuildPlan) {
     }
   }
   return { campaigns: plan.campaigns.length, adGroups, keywords, negatives, ads, locations };
+}
+
+// ---------------------------------------------------------------------------
+// What gets built
+//
+// "all" (default): everything Google accepts. A row with an error is left
+// out; flagged items (Google accepts them, but they're probably wrong) are
+// built and listed to fix before enabling.
+// "clean": flagged items are left out too, and anything left empty by that
+// (an ad group with no keywords or ads, a campaign with no ad groups).
+//
+// Either way, a campaign with an error on its own row is left out whole —
+// nothing is built with a wrong campaign setting — and so is one that loses
+// all its locations (it would target every country). A column the builder
+// doesn't handle only loses its values. Mutates the plan; what it leaves
+// out because of a cascade is added to the issues.
+// ---------------------------------------------------------------------------
+
+export type BuildMode = "all" | "clean";
+
+// A problem that stops the whole file (nothing can be built from it).
+export const fileBlocked = (plan: BuildPlan) =>
+  plan.campaigns.length === 0 || plan.issues.some((i) => i.level === "error" && (i.row === null || i.row === 1));
+
+export function prunePlan(plan: BuildPlan, mode: BuildMode): void {
+  const out = new Set(
+    plan.issues
+      .filter((i) => (i.level === "error" && !i.message.startsWith('Column "')) || (mode === "clean" && i.flag))
+      .map((i) => i.row),
+  );
+  const leftOut = (row: number, message: string) => plan.issues.push({ row, level: "error", message });
+  plan.campaigns = plan.campaigns.filter((c) => {
+    if (out.has(c.row)) return false;
+    const hadLocations = c.locations.length > 0;
+    c.locations = c.locations.filter((x) => !out.has(x.row));
+    if (hadLocations && c.locations.length === 0) {
+      leftOut(c.row, `"${c.name}" isn't built: none of its locations could be used, and without one it would target every country.`);
+      return false;
+    }
+    c.negatives = c.negatives.filter((x) => !out.has(x.row));
+    c.adGroups = c.adGroups.filter((g) => {
+      if (out.has(g.row)) return false;
+      g.keywords = g.keywords.filter((x) => !out.has(x.row));
+      g.negatives = g.negatives.filter((x) => !out.has(x.row));
+      g.ads = g.ads.filter((x) => !out.has(x.row));
+      if (mode === "clean" && (g.keywords.length === 0 || g.ads.length === 0)) {
+        leftOut(g.row, `Ad group "${g.name}" isn't built: after leaving out flagged items it has no ${g.keywords.length === 0 ? "keywords" : "ads"}.`);
+        return false;
+      }
+      return true;
+    });
+    if (mode === "clean" && c.adGroups.length === 0) {
+      leftOut(c.row, `"${c.name}" isn't built: after leaving out flagged items it has no ad groups.`);
+      return false;
+    }
+    return true;
+  });
 }

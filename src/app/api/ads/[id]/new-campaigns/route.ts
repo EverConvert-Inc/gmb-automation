@@ -12,11 +12,16 @@ export const maxDuration = 300;
 // Vercel caps a request body at 4.5 MB; a build file is far smaller.
 const MAX_FILE_CHARS = 4_000_000;
 
+// all: build everything Google accepts (flagged items listed to fix);
+// clean: leave flagged items out too.
+const Mode = z.enum(["all", "clean"]);
+
 const Body = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("check"), file: z.string().min(1).max(MAX_FILE_CHARS) }),
+  z.object({ action: z.literal("check"), file: z.string().min(1).max(MAX_FILE_CHARS), mode: Mode }),
   z.object({
     action: z.literal("create"),
     file: z.string().min(1).max(MAX_FILE_CHARS),
+    mode: Mode,
     fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
     // Google's exemption requests from the dry run (the fingerprint proves
     // they're the ones it accepted).
@@ -52,8 +57,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "This account isn't linked to Google Ads." }, { status: 400 });
   }
   try {
-    if (body.action === "check") return NextResponse.json({ check: await checkBuild(id, body.file) });
-    const result = await createBuild(id, body.file, body.fingerprint, body.exemptions);
+    if (body.action === "check") return NextResponse.json({ check: await checkBuild(id, body.file, body.mode) });
+    const result = await createBuild(id, body.file, body.mode, body.fingerprint, body.exemptions);
     console.log(`[campaign-build] ${client.name} (${client.googleAdsCustomerId}): ${result.ok ? `created ${result.campaigns.map((c) => `${c.name} [${c.id}]`).join(", ")}` : `not created — ${result.error}`}`);
     return NextResponse.json({ result }, { status: result.ok ? 200 : 409 });
   } catch (err) {

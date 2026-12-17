@@ -36,7 +36,8 @@ export async function POST(req: Request) {
     .where(and(ilike(ppcClients.name, `%${name}%`), isNotNull(ppcClients.googleAdsCustomerId), eq(ppcClients.isActive, true)));
   if (matches.length !== 1) return NextResponse.json({ error: "client must match exactly one linked, active PPC client", matches });
   try {
-    const check = await checkBuild(matches[0].id, await req.text());
+    const mode = new URL(req.url).searchParams.get("mode") === "clean" ? "clean" : "all";
+    const check = await checkBuild(matches[0].id, await req.text(), mode);
     return NextResponse.json({
       client: matches[0],
       account: check.account,
@@ -51,6 +52,7 @@ export async function POST(req: Request) {
       notes: check.notes,
       exemptions: check.exemptions.length,
       ready: check.ready,
+      mode: check.mode,
     });
   } catch (err) {
     return NextResponse.json({ error: stringifyError(err) }, { status: 502 });

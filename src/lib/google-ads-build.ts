@@ -21,7 +21,7 @@ import { eq } from "drizzle-orm";
 import { db } from "./db/client";
 import { oauthCredentials, ppcClients } from "./db/schema";
 import { decryptString } from "./crypto";
-import { parseBuildFile, planCounts, type BuildIssue, type BuildPlan } from "./ads-build-csv";
+import { fileBlocked, parseBuildFile, planCounts, prunePlan, type BuildMode, type BuildIssue, type BuildPlan } from "./ads-build-csv";
 import {
   applyExemptions,
   buildOperations,
@@ -59,6 +59,7 @@ export type PolicyGroup = { policy: string; items: Array<{ row: number | null; c
 export type { BuildNote };
 
 export type BuildCheck = {
+  mode: BuildMode;
   plan: BuildPlan;
   counts: ReturnType<typeof planCounts>;
   operationCount: number;
@@ -80,7 +81,7 @@ export type BuildCheck = {
 };
 
 export type BuildResult =
-  | { ok: true; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[] }
+  | { ok: true; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[]; toFix: GoogleIssue[] }
   // unknown: Google never answered, so whether it was created is unknown.
   | { ok: false; error: string; check?: BuildCheck; unknown?: boolean };
 
@@ -226,8 +227,8 @@ async function lookup(creds: Creds, plan: BuildPlan): Promise<Lookup> {
   return { account, resolved: { locations, languages, budgetNames }, issues, goals, notes: reachNotes(plan, locations) };
 }
 
-const fingerprintOf = (customerId: string, operations: unknown[]) =>
-  createHash("sha256").update(`${customerId}\n${JSON.stringify(operations)}`).digest("hex");
+const fingerprintOf = (customerId: string, mode: BuildMode, operations: unknown[]) =>
+  createHash("sha256").update(`${customerId}\n${mode}\n${JSON.stringify(operations)}`).digest("hex");
 
 const record = <V>(m: Map<string, V>) => Object.fromEntries(m);
 
@@ -237,10 +238,11 @@ type Checked = { check: BuildCheck; creds: Creds | null; operations: Array<Recor
 // real request is validated by Google the same way and is all-or-nothing,
 // and every operation — dry runs included — counts against the daily API
 // quota, so a build is dry-run once, not twice.
-async function check(clientId: string, fileText: string, dryRun: boolean, exemptionsIn?: Exemption[]): Promise<Checked> {
+async function check(clientId: string, fileText: string, dryRun: boolean, mode: BuildMode, exemptionsIn?: Exemption[]): Promise<Checked> {
   const plan = parseBuildFile(fileText);
   const counts = planCounts(plan);
   const base: BuildCheck = {
+    mode,
     plan,
     counts,
     operationCount: 0,
@@ -269,32 +271,9 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
     goals: l.goals,
     notes: [...base.notes, ...l.notes].sort((a, b) => (a.row ?? 0) - (b.row ?? 0)),
   };
-  // Build what can be built. A file-wide problem stops everything; any
-  // other error leaves out just the item on that row (a campaign with an
-  // error leaves out the whole campaign, so nothing is built with a wrong
-  // setting). A column the builder doesn't handle is listed, not blocking.
-  const errs = plan.issues.filter((i) => i.level === "error");
-  if (errs.some((i) => i.row === null || i.row === 1) || plan.campaigns.length === 0) {
-    return { check: result, creds, operations: null, labels: [] };
-  }
-  const bad = new Set(errs.filter((i) => !i.message.startsWith('Column "')).map((i) => i.row));
-  plan.campaigns = plan.campaigns.filter((c) => {
-    if (bad.has(c.row)) return false;
-    const hadLocations = c.locations.length > 0;
-    c.locations = c.locations.filter((x) => !bad.has(x.row));
-    if (hadLocations && c.locations.length === 0) {
-      plan.issues.push({ row: c.row, level: "error", message: `"${c.name}" isn't built: none of its locations could be used, and without one it would target every country.` });
-      return false;
-    }
-    c.negatives = c.negatives.filter((x) => !bad.has(x.row));
-    c.adGroups = c.adGroups.filter((g) => !bad.has(g.row));
-    for (const g of c.adGroups) {
-      g.keywords = g.keywords.filter((x) => !bad.has(x.row));
-      g.negatives = g.negatives.filter((x) => !bad.has(x.row));
-      g.ads = g.ads.filter((x) => !bad.has(x.row));
-    }
-    return true;
-  });
+  // Build what can be built (see prunePlan).
+  if (fileBlocked(plan)) return { check: result, creds, operations: null, labels: [] };
+  prunePlan(plan, mode);
   result.counts = planCounts(plan);
   if (plan.campaigns.length === 0) return { check: result, creds, operations: null, labels: [] };
 
@@ -309,7 +288,7 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
     // request; the fingerprint below proves they're the ones it accepted.
     const ops = applyExemptions(operations, exemptionsIn ?? []);
     result.exemptions = exemptionsIn ?? [];
-    result.fingerprint = fingerprintOf(creds.customerId, ops);
+    result.fingerprint = fingerprintOf(creds.customerId, mode, ops);
     result.ready = true;
     return { check: result, creds, operations: ops, labels };
   }
@@ -326,7 +305,7 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
       result.google = { ok: true, issues: [] };
       result.exemptions = exemptions;
       result.policy = policyGroups(limited, labels);
-      result.fingerprint = fingerprintOf(creds.customerId, ops);
+      result.fingerprint = fingerprintOf(creds.customerId, mode, ops);
       result.ready = true;
       return { check: result, creds, operations: ops, labels };
     } catch (e) {
@@ -346,7 +325,7 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
         result.google = { ok: false, issues: mapGoogleErrors(split.blocking, labels) };
         result.exemptions = exemptions;
         result.policy = policyGroups(limited, labels);
-        result.fingerprint = fingerprintOf(creds.customerId, final);
+        result.fingerprint = fingerprintOf(creds.customerId, mode, final);
         result.ready = true;
         return { check: result, creds, operations: final, labels };
       }
@@ -381,16 +360,16 @@ function policyGroups(errors: RestErrorDetail[], labels: OpLabel[]): PolicyGroup
   return [...groups.values()].sort((a, b) => b.items.length - a.items.length);
 }
 
-export async function checkBuild(clientId: string, fileText: string): Promise<BuildCheck> {
-  return (await check(clientId, fileText, true)).check;
+export async function checkBuild(clientId: string, fileText: string, mode: BuildMode): Promise<BuildCheck> {
+  return (await check(clientId, fileText, true, mode)).check;
 }
 
-export async function createBuild(clientId: string, fileText: string, fingerprint: string, exemptions: Exemption[]): Promise<BuildResult> {
+export async function createBuild(clientId: string, fileText: string, mode: BuildMode, fingerprint: string, exemptions: Exemption[]): Promise<BuildResult> {
   // The same file, re-read and re-resolved against the account as it is now.
   // It must produce exactly the request that passed Google's dry run.
   let checked: Checked;
   try {
-    checked = await check(clientId, fileText, false, exemptions);
+    checked = await check(clientId, fileText, false, mode, exemptions);
   } catch (e) {
     // e.g. an exemption that doesn't fit the request — nothing was sent.
     return { ok: false, error: `Nothing was created: ${e instanceof Error ? e.message : String(e)}` };
@@ -420,8 +399,12 @@ export async function createBuild(clientId: string, fileText: string, fingerprin
       ...c.plan.issues.filter((x) => x.level === "error").map((x) => ({ row: x.row, campaign: null, what: null, message: x.message })),
       ...mapGoogleErrors(refused, labels),
     ];
+    // "all" mode builds flagged items; list them to fix before enabling.
+    const toFix = mode === "all"
+      ? c.plan.issues.filter((x) => x.flag).map((x) => ({ row: x.row, campaign: null, what: null, message: x.message }))
+      : [];
     if (built === 0) return { ok: false, error: `Google built nothing: ${notBuilt.map((x) => (x.row ? `Row ${x.row}: ${x.message}` : x.message)).join(" · ")}` };
-    return { ok: true, campaigns, operationCount: built, notBuilt };
+    return { ok: true, campaigns, operationCount: built, notBuilt, toFix };
   } catch (e) {
     // Google answered with an error: the request is all-or-nothing, so
     // nothing was created.

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   decodeBuildFile,
+  fileBlocked,
+  prunePlan,
   hasErrors,
   negativeBlocks,
   parseBuildFile,
@@ -111,7 +113,7 @@ describe("parseBuildFile", () => {
     const rows = base.map((r, i) => (i === 0 ? { ...r, Labels: "new" } : r));
     const plan = parse(rows, header);
     expect(hasErrors(plan)).toBe(true);
-    expect(plan.issues.map((i) => i.message).join(" ")).toContain('Column "Labels" isn\'t supported');
+    expect(plan.issues.map((i) => i.message).join(" ")).toContain('Column "Labels" isn\'t supported by the builder yet, so its values aren\'t built');
     // An unsupported column that's empty everywhere is fine.
     expect(parse(base, header).issues).toEqual([]);
   });
@@ -280,5 +282,54 @@ describe("notes", () => {
     expect(plan.notes[0].detail).toContain('"car accident lawyer kennesaw": Car Accident - Kennesaw, Truck');
     // Different match types aren't the same keyword.
     expect(parse(base).notes).toEqual([]);
+  });
+});
+
+describe("prunePlan", () => {
+  const C2 = "GMV | Atlanta | NB | Search";
+  const second: Row[] = [
+    { ...campaignRow, Campaign: C2 },
+    { Campaign: C2, Location: "Georgia, United States" },
+    { Campaign: C2, "Ad Group": "Empty", "Ad Group Type": "Standard" },
+    { Campaign: C2, "Ad Group": "Empty", Keyword: "atlanta car accident lawyer", "Criterion Type": "Phrase" },
+  ];
+
+  it("everything mode: leaves out rows with errors, builds flagged items", () => {
+    const rows = [...base, { ...base[3], Keyword: "lawyer (kennesaw)" }, ...second];
+    const plan = parse(rows);
+    prunePlan(plan, "all");
+    expect(plan.campaigns.map((c) => c.name)).toEqual([C, C2]);
+    expect(plan.campaigns[0].adGroups[0].keywords.map((k) => k.text)).toEqual(["car accident lawyer kennesaw", "kennesaw car wreck attorney"]);
+    // "Empty" has no ads — flagged, still built in this mode.
+    expect(plan.campaigns[1].adGroups.map((g) => g.name)).toEqual(["Empty"]);
+  });
+
+  it("clean mode: leaves out flagged items and whatever they leave empty", () => {
+    const plan = parse([...base, ...second]);
+    prunePlan(plan, "clean");
+    expect(plan.campaigns.map((c) => c.name)).toEqual([C]);
+    expect(plan.issues.map((i) => i.message)).toContain(`"${C2}" isn't built: after leaving out flagged items it has no ad groups.`);
+  });
+
+  it("leaves out a whole campaign with an error on its own row, and one that loses every location", () => {
+    const bad = parse([{ ...campaignRow, Budget: "abc" }, ...base.slice(1)]);
+    prunePlan(bad, "all");
+    expect(bad.campaigns).toEqual([]);
+    const noLoc = parse([campaignRow, { Campaign: C, Location: "(10 miles)" }, ...base.slice(2)]);
+    prunePlan(noLoc, "all");
+    expect(noLoc.campaigns).toEqual([]);
+    expect(noLoc.issues.map((i) => i.message).join(" ")).toContain("Without one it would target every country");
+  });
+
+  it("an unsupported column only loses its values", () => {
+    const header = [...HEADER, "Labels"];
+    const plan = parse(base.map((r, i) => (i === 3 ? { ...r, Labels: "x" } : r)), header);
+    prunePlan(plan, "all");
+    expect(planCounts(plan).keywords).toBe(2);
+  });
+
+  it("a file-wide problem blocks everything", () => {
+    expect(fileBlocked(parseBuildFile("Campaign\n"))).toBe(true);
+    expect(fileBlocked(parse(base))).toBe(false);
   });
 });
