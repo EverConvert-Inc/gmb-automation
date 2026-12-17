@@ -14,7 +14,21 @@ const MAX_FILE_CHARS = 4_000_000;
 
 const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("check"), file: z.string().min(1).max(MAX_FILE_CHARS) }),
-  z.object({ action: z.literal("create"), file: z.string().min(1).max(MAX_FILE_CHARS), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),
+  z.object({
+    action: z.literal("create"),
+    file: z.string().min(1).max(MAX_FILE_CHARS),
+    fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    // Google's exemption requests from the dry run (the fingerprint proves
+    // they're the ones it accepted).
+    exemptions: z
+      .array(
+        z.union([
+          z.object({ index: z.number().int().min(0), kind: z.literal("keyword"), keys: z.array(z.object({ policyName: z.string(), violatingText: z.string().optional() })).min(1) }),
+          z.object({ index: z.number().int().min(0), kind: z.literal("ad"), topics: z.array(z.string()).min(1) }),
+        ]),
+      )
+      .max(20_000),
+  }),
 ]);
 
 // Campaign builder for one PPC client's Google Ads account. "check" reads
@@ -39,7 +53,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   try {
     if (body.action === "check") return NextResponse.json({ check: await checkBuild(id, body.file) });
-    const result = await createBuild(id, body.file, body.fingerprint);
+    const result = await createBuild(id, body.file, body.fingerprint, body.exemptions);
     console.log(`[campaign-build] ${client.name} (${client.googleAdsCustomerId}): ${result.ok ? `created ${result.campaigns.map((c) => `${c.name} [${c.id}]`).join(", ")}` : `not created — ${result.error}`}`);
     return NextResponse.json({ result }, { status: result.ok ? 200 : 409 });
   } catch (err) {

@@ -23,16 +23,23 @@ import { oauthCredentials, ppcClients } from "./db/schema";
 import { decryptString } from "./crypto";
 import { hasErrors, parseBuildFile, planCounts, type BuildIssue, type BuildPlan } from "./ads-build-csv";
 import {
+  applyExemptions,
   buildOperations,
   canonicalLocationName,
   mapGoogleErrors,
+  mergeExemptions,
+  reachNotes,
+  splitPolicyErrors,
+  titleWord,
+  type BuildNote,
+  type Exemption,
   type GoogleIssue,
   type OpLabel,
   type Resolved,
   type ResolvedLocation,
 } from "./ads-build-ops";
 import { bucketFor } from "./ads-reconciliation-auto";
-import { GoogleAdsRestError, restAccessToken, restMutate, restSearch } from "./google-ads-rest";
+import { GoogleAdsRestError, restAccessToken, restMutate, restSearch, type RestErrorDetail } from "./google-ads-rest";
 
 export type BuildAccount = {
   customerId: string;
@@ -45,6 +52,11 @@ export type { GoogleIssue };
 
 export type BiddingGoal = { name: string; category: string; taps: boolean };
 
+// What Google's policies limit in this build, grouped by policy. These are
+// created with Google's exemption request; a disapproval blocks instead.
+export type PolicyGroup = { policy: string; items: Array<{ row: number | null; campaign: string | null; what: string | null }> };
+
+export type { BuildNote };
 
 export type BuildCheck = {
   plan: BuildPlan;
@@ -58,6 +70,10 @@ export type BuildCheck = {
   google: { ok: boolean; issues: GoogleIssue[] } | null;
   // What Maximize conversions would bid on (the account's default goals).
   goals: BiddingGoal[] | null;
+  policy: PolicyGroup[];
+  notes: BuildNote[];
+  // Google's exemption requests, part of the request Create sends.
+  exemptions: Exemption[];
   fingerprint: string | null;
   ready: boolean; // nothing blocks a create
 };
@@ -87,7 +103,7 @@ async function credentials(clientId: string): Promise<Creds> {
 
 const gaqlString = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
-type Lookup = { account: BuildAccount; resolved: Resolved; issues: BuildIssue[]; goals: BiddingGoal[] | null };
+type Lookup = { account: BuildAccount; resolved: Resolved; issues: BuildIssue[]; goals: BiddingGoal[] | null; notes: BuildNote[] };
 
 async function lookup(creds: Creds, plan: BuildPlan): Promise<Lookup> {
   const { token, customerId, loginCustomerId } = creds;
@@ -206,7 +222,7 @@ async function lookup(creds: Creds, plan: BuildPlan): Promise<Lookup> {
     console.error("[campaign-build] conversion goal read failed:", e);
   }
 
-  return { account, resolved: { locations, languages, budgetNames }, issues, goals };
+  return { account, resolved: { locations, languages, budgetNames }, issues, goals, notes: reachNotes(plan, locations) };
 }
 
 const fingerprintOf = (customerId: string, operations: unknown[]) =>
@@ -220,7 +236,7 @@ type Checked = { check: BuildCheck; creds: Creds | null; operations: Array<Recor
 // real request is validated by Google the same way and is all-or-nothing,
 // and every operation — dry runs included — counts against the daily API
 // quota, so a build is dry-run once, not twice.
-async function check(clientId: string, fileText: string, dryRun: boolean): Promise<Checked> {
+async function check(clientId: string, fileText: string, dryRun: boolean, exemptionsIn?: Exemption[]): Promise<Checked> {
   const plan = parseBuildFile(fileText);
   const counts = planCounts(plan);
   const base: BuildCheck = {
@@ -232,6 +248,9 @@ async function check(clientId: string, fileText: string, dryRun: boolean): Promi
     languages: {},
     google: null,
     goals: null,
+    policy: [],
+    notes: plan.notes.map((n) => ({ row: n.row, title: n.title, detail: n.detail })),
+    exemptions: [],
     fingerprint: null,
     ready: false,
   };
@@ -247,6 +266,7 @@ async function check(clientId: string, fileText: string, dryRun: boolean): Promi
     locations: record(l.resolved.locations),
     languages: Object.fromEntries([...l.resolved.languages].map(([k, v]) => [k, v.name])),
     goals: l.goals,
+    notes: [...base.notes, ...l.notes].sort((a, b) => (a.row ?? 0) - (b.row ?? 0)),
   };
   if (hasErrors(plan)) return { check: result, creds, operations: null, labels: [] };
 
@@ -256,36 +276,95 @@ async function check(clientId: string, fileText: string, dryRun: boolean): Promi
     plan.issues.unshift({ row: null, level: "error", message: `This build is ${operations.length.toLocaleString("en-US")} operations — Google takes at most ${MAX_OPERATIONS.toLocaleString("en-US")} in one all-or-nothing request. Split the file.` });
     return { check: result, creds, operations: null, labels };
   }
-  result.fingerprint = fingerprintOf(creds.customerId, operations);
   if (!dryRun) {
+    // Create: the exemptions Google's dry run asked for come back with the
+    // request; the fingerprint below proves they're the ones it accepted.
+    const ops = applyExemptions(operations, exemptionsIn ?? []);
+    result.exemptions = exemptionsIn ?? [];
+    result.fingerprint = fingerprintOf(creds.customerId, ops);
     result.ready = true;
-    return { check: result, creds, operations, labels };
+    return { check: result, creds, operations: ops, labels };
   }
-  try {
-    await restMutate(creds.token, creds.customerId, operations, { validateOnly: true, loginCustomerId: creds.loginCustomerId });
-    result.google = { ok: true, issues: [] };
-    result.ready = true;
-  } catch (e) {
-    if (!(e instanceof GoogleAdsRestError)) throw e;
-    result.google = {
-      ok: false,
-      issues: e.errors.length ? mapGoogleErrors(e.errors, labels) : [{ row: null, campaign: null, what: null, message: e.message }],
-    };
+
+  // Dry run. When Google limits a keyword or ad under a policy it allows
+  // exemptions for, request the exemption and dry-run again — at most a
+  // few rounds (Google may only reach the ads once the keywords pass).
+  let exemptions: Exemption[] = [];
+  const limited: RestErrorDetail[] = [];
+  for (let round = 0; round < MAX_DRY_RUNS; round++) {
+    const ops = applyExemptions(operations, exemptions);
+    try {
+      await restMutate(creds.token, creds.customerId, ops, { validateOnly: true, loginCustomerId: creds.loginCustomerId });
+      result.google = { ok: true, issues: [] };
+      result.exemptions = exemptions;
+      result.policy = policyGroups(limited, labels);
+      result.fingerprint = fingerprintOf(creds.customerId, ops);
+      result.ready = true;
+      return { check: result, creds, operations: ops, labels };
+    } catch (e) {
+      if (!(e instanceof GoogleAdsRestError)) throw e;
+      const split = splitPolicyErrors(e.errors, operations);
+      if (e.errors.length === 0 || split.blocking.length > 0 || split.exemptions.length === 0) {
+        result.google = {
+          ok: false,
+          // Only what blocks; exemptible items are listed under policy.
+          issues: e.errors.length ? mapGoogleErrors(split.blocking.length ? split.blocking : e.errors, labels) : [{ row: null, campaign: null, what: null, message: e.message }],
+        };
+        limited.push(...e.errors.filter((x) => !split.blocking.includes(x)));
+        result.policy = policyGroups(limited, labels);
+        return { check: result, creds, operations: null, labels };
+      }
+      limited.push(...e.errors);
+      exemptions = mergeExemptions(exemptions, split.exemptions);
+    }
   }
-  return { check: result, creds, operations, labels };
+  result.google = { ok: false, issues: [{ row: null, campaign: null, what: null, message: `Google was still flagging new items after ${MAX_DRY_RUNS} dry runs.` }] };
+  result.policy = policyGroups(limited, labels);
+  return { check: result, creds, operations: null, labels };
+}
+
+// Each dry run spends the build's size in daily API operations.
+const MAX_DRY_RUNS = 3;
+
+function policyGroups(errors: RestErrorDetail[], labels: OpLabel[]): PolicyGroup[] {
+  const groups = new Map<string, PolicyGroup>();
+  const seen = new Set<string>();
+  for (const e of errors) {
+    const i = e.location?.fieldPathElements?.[0]?.index;
+    const policies = e.details?.policyViolationDetails?.externalPolicyName
+      ? [e.details.policyViolationDetails.externalPolicyName]
+      : (e.details?.policyFindingDetails?.policyTopicEntries ?? []).map((t) => titleWord((t.topic ?? "").toLowerCase().replace(/_/g, " ")));
+    const label = i !== undefined ? labels[i] : undefined;
+    for (const policy of policies) {
+      const key = `${policy}|${i}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const g = groups.get(policy) ?? { policy, items: [] };
+      g.items.push({ row: label?.row ?? null, campaign: label?.campaign ?? null, what: label?.what ?? null });
+      groups.set(policy, g);
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.items.length - a.items.length);
 }
 
 export async function checkBuild(clientId: string, fileText: string): Promise<BuildCheck> {
   return (await check(clientId, fileText, true)).check;
 }
 
-export async function createBuild(clientId: string, fileText: string, fingerprint: string): Promise<BuildResult> {
+export async function createBuild(clientId: string, fileText: string, fingerprint: string, exemptions: Exemption[]): Promise<BuildResult> {
   // The same file, re-read and re-resolved against the account as it is now.
   // It must produce exactly the request that passed Google's dry run.
-  const { check: c, creds, operations, labels } = await check(clientId, fileText, false);
+  let checked: Checked;
+  try {
+    checked = await check(clientId, fileText, false, exemptions);
+  } catch (e) {
+    // e.g. an exemption that doesn't fit the request — nothing was sent.
+    return { ok: false, error: `Nothing was created: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const { check: c, creds, operations, labels } = checked;
   // A refused create hands back what it found, but never as ready: the
   // page has to run a fresh check (with Google's dry run) before creating.
-  const notReady = { ...c, ready: false, fingerprint: null, google: null };
+  const notReady = { ...c, ready: false, fingerprint: null, google: null, exemptions: [] };
   if (!c.ready || !creds || !operations) return { ok: false, error: "The build no longer passes its checks — nothing was created.", check: notReady };
   if (c.fingerprint !== fingerprint) {
     return { ok: false, error: "The build changed since it was checked (the file or the account). Nothing was created — check it again.", check: notReady };

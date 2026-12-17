@@ -46,7 +46,12 @@ export type RestErrorDetail = {
   trigger?: { stringValue?: string };
   location?: { fieldPathElements?: Array<{ fieldName?: string; index?: number }> };
   details?: {
-    policyViolationDetails?: { externalPolicyName?: string; externalPolicyDescription?: string; isExemptible?: boolean };
+    policyViolationDetails?: {
+      externalPolicyName?: string;
+      externalPolicyDescription?: string;
+      isExemptible?: boolean;
+      key?: { policyName?: string; violatingText?: string };
+    };
     policyFindingDetails?: { policyTopicEntries?: Array<{ topic?: string; type?: string }> };
   };
 };

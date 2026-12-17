@@ -61,7 +61,9 @@ export type PlanCampaign = {
   negatives: PlanNegative[];
   adGroups: PlanAdGroup[];
 };
-export type BuildPlan = { campaigns: PlanCampaign[]; issues: BuildIssue[]; rowCount: number };
+// Facts worth knowing, never blocking.
+export type PlanNote = { row: number | null; title: string; detail: string };
+export type BuildPlan = { campaigns: PlanCampaign[]; issues: BuildIssue[]; notes: PlanNote[]; rowCount: number };
 
 // ---------------------------------------------------------------------------
 // Limits (Google Ads API / Help Center; see the build route's notes)
@@ -357,7 +359,7 @@ export function parseBuildFile(text: string): BuildPlan {
   const table = parseDelimited(text);
   if (table.length < 2) {
     err(null, "The file has no rows under the header.");
-    return { campaigns: [], issues, rowCount: 0 };
+    return { campaigns: [], issues, notes: [], rowCount: 0 };
   }
   // Editor reads headers without regard to capitals or spacing.
   const canonical = new Map([...SUPPORTED_COLUMNS].map((c) => [norm(c), c]));
@@ -369,7 +371,7 @@ export function parseBuildFile(text: string): BuildPlan {
   }
   if (!header.includes("Campaign")) {
     err(1, 'No "Campaign" column — this doesn\'t look like a Google Ads Editor file.');
-    return { campaigns: [], issues, rowCount: table.length - 1 };
+    return { campaigns: [], issues, notes: [], rowCount: table.length - 1 };
   }
 
   const campaigns = new Map<string, PlanCampaign>();
@@ -708,8 +710,37 @@ export function parseBuildFile(text: string): BuildPlan {
   }
   if (domains.size > 1) warn(null, `Ads point to more than one website: ${[...domains].join(", ")}.`);
 
+  // The same keyword (text and match type) in more than one ad group: the
+  // ad groups bid against each other for that search, and Google picks
+  // which one serves.
+  const notes: PlanNote[] = [];
+  const where = new Map<string, Array<{ row: number; campaign: string; adGroup: string }>>();
+  for (const c of campaigns.values()) {
+    for (const g of c.adGroups) {
+      for (const k of g.keywords) {
+        const key = `${k.match}|${k.text}`;
+        where.set(key, [...(where.get(key) ?? []), { row: k.row, campaign: c.name, adGroup: g.name }]);
+      }
+    }
+  }
+  const dupes = [...where.entries()].filter(([, v]) => v.length > 1);
+  if (dupes.length) {
+    const fmt = (key: string) => {
+      const [match, text] = key.split("|");
+      return match === "EXACT" ? `[${text}]` : match === "PHRASE" ? `"${text}"` : text;
+    };
+    notes.push({
+      row: null,
+      title: `${dupes.length} keyword${dupes.length === 1 ? " is" : "s are"} in more than one ad group`,
+      detail: dupes
+        .slice(0, 12)
+        .map(([key, v]) => `${fmt(key)}: ${v.map((x) => (v.every((y) => y.campaign === x.campaign) ? x.adGroup : `${x.campaign} › ${x.adGroup}`)).join(", ")}`)
+        .join(" · ") + (dupes.length > 12 ? ` · and ${dupes.length - 12} more` : "") + ". Those ad groups compete for the same searches; Google picks which one serves.",
+    });
+  }
+
   issues.sort((a, b) => (a.level === b.level ? (a.row ?? 0) - (b.row ?? 0) : a.level === "error" ? -1 : 1));
-  return { campaigns: [...campaigns.values()], issues, rowCount: table.length - 1 };
+  return { campaigns: [...campaigns.values()], issues, notes, rowCount: table.length - 1 };
 }
 
 export const hasErrors = (plan: { issues: BuildIssue[] }) => plan.issues.some((i) => i.level === "error");

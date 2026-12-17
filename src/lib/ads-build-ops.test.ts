@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { parseBuildFile, type BuildPlan } from "./ads-build-csv";
-import { assertCreateOnly, buildOperations, canonicalLocationName, mapGoogleErrors, micros, type Resolved } from "./ads-build-ops";
+import {
+  applyExemptions,
+  assertCreateOnly,
+  buildOperations,
+  canonicalLocationName,
+  mapGoogleErrors,
+  mergeExemptions,
+  micros,
+  reachNotes,
+  splitPolicyErrors,
+  type Resolved,
+} from "./ads-build-ops";
 
 const HEADER = [
   "Campaign", "Campaign Type", "Networks", "Budget", "Budget type", "Bid Strategy Type", "Languages", "Targeting method",
@@ -177,5 +188,93 @@ describe("canonicalLocationName", () => {
   it("matches Google's comma-without-space canonical names", () => {
     expect(canonicalLocationName("Kennesaw, Georgia, United States")).toBe("Kennesaw,Georgia,United States");
     expect(canonicalLocationName("Georgia,United States")).toBe("Georgia,United States");
+  });
+});
+
+describe("policy exemptions", () => {
+  const kwError = (index: number, text: string, exemptible = true) => ({
+    errorCode: { policyViolationError: "POLICY_ERROR" },
+    message: "A policy was violated. See PolicyViolationDetails for more detail.",
+    location: { fieldPathElements: [{ fieldName: "mutate_operations", index }] },
+    details: {
+      policyViolationDetails: {
+        externalPolicyName: "Health in personalized advertising",
+        isExemptible: exemptible,
+        key: { policyName: "HEALTH_IN_PERSONALIZED_ADS", violatingText: text },
+      },
+    },
+  });
+
+  it("exempts only what Google marks exemptible, on the operation it flagged", () => {
+    const { operations } = build();
+    const split = splitPolicyErrors([kwError(9, "car accident lawyer")], operations);
+    expect(split.blocking).toEqual([]);
+    expect(split.exemptions).toEqual([
+      { index: 9, kind: "keyword", keys: [{ policyName: "HEALTH_IN_PERSONALIZED_ADS", violatingText: "car accident lawyer" }] },
+    ]);
+    const ops = applyExemptions(operations, split.exemptions);
+    expect(ops[9]).toEqual({
+      adGroupCriterionOperation: {
+        create: createOf(operations[9]),
+        exemptPolicyViolationKeys: [{ policyName: "HEALTH_IN_PERSONALIZED_ADS", violatingText: "car accident lawyer" }],
+      },
+    });
+    // The input request is untouched; the result still passes the create-only rule.
+    expect(Object.keys(operations[9].adGroupCriterionOperation as object)).toEqual(["create"]);
+    expect(() => assertCreateOnly(ops)).not.toThrow();
+  });
+
+  it("blocks on a violation Google won't exempt, and on a disapproved ad", () => {
+    const { operations } = build();
+    expect(splitPolicyErrors([kwError(9, "x", false)], operations).blocking).toHaveLength(1);
+    const prohibited = {
+      errorCode: { policyFindingError: "POLICY_FINDING" },
+      location: { fieldPathElements: [{ fieldName: "mutate_operations", index: 10 }] },
+      details: { policyFindingDetails: { policyTopicEntries: [{ topic: "TRADEMARKS", type: "PROHIBITED" }] } },
+    };
+    expect(splitPolicyErrors([prohibited], operations).blocking).toHaveLength(1);
+    const limited = { ...prohibited, details: { policyFindingDetails: { policyTopicEntries: [{ topic: "HEALTH", type: "LIMITED" }] } } };
+    const split = splitPolicyErrors([limited], operations);
+    expect(split.exemptions).toEqual([{ index: 10, kind: "ad", topics: ["HEALTH"] }]);
+    expect((applyExemptions(operations, split.exemptions)[10].adGroupAdOperation as Record<string, unknown>).policyValidationParameter).toEqual({
+      ignorablePolicyTopics: ["HEALTH"],
+    });
+  });
+
+  it("an exemption on the wrong kind of operation sends nothing", () => {
+    const { operations } = build();
+    expect(() => applyExemptions(operations, [{ index: 1, kind: "keyword", keys: [{ policyName: "X" }] }])).toThrow(/doesn't match/);
+    // A keyword exemption may not ride on a campaign negative (campaign criterion).
+    expect(() => applyExemptions(operations, [{ index: 7, kind: "keyword", keys: [{ policyName: "X" }] }])).toThrow(/doesn't match/);
+  });
+
+  it("merges rounds without duplicates", () => {
+    const a = [{ index: 9, kind: "keyword" as const, keys: [{ policyName: "P", violatingText: "a" }] }];
+    const b = [
+      { index: 9, kind: "keyword" as const, keys: [{ policyName: "P", violatingText: "a" }, { policyName: "Q" }] },
+      { index: 10, kind: "ad" as const, topics: ["T"] },
+    ];
+    expect(mergeExemptions(a, b)).toEqual([
+      { index: 9, kind: "keyword", keys: [{ policyName: "P", violatingText: "a" }, { policyName: "Q" }] },
+      { index: 10, kind: "ad", topics: ["T"] },
+    ]);
+  });
+});
+
+describe("reachNotes", () => {
+  it("flags city landing pages in a campaign that targets a whole state", () => {
+    const plan = parseBuildFile(file());
+    // file() has a radius too — a radius means the campaign is local; no note.
+    expect(reachNotes(plan, resolved(plan).locations)).toEqual([]);
+    const statewide = parseBuildFile(file().replace(/\n[^\n]*\(10mi[^\n]*/, "").replace("https://example.com/", "https://example.com/es/kennesaw/car-accident/"));
+    const notes = reachNotes(statewide, resolved(statewide).locations);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].title).toBe('"A" shows city pages to all of Georgia');
+    expect(notes[0].detail).toContain("Kennesaw pages");
+  });
+
+  it("doesn't flag pages that aren't places", () => {
+    const plan = parseBuildFile(file().replace(/\n[^\n]*\(10mi[^\n]*/, "").replace("https://example.com/", "https://example.com/our-team/"));
+    expect(reachNotes(plan, resolved(plan).locations)).toEqual([]);
   });
 });

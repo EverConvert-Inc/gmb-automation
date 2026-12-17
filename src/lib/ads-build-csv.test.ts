@@ -266,3 +266,19 @@ describe("negativeBlocks", () => {
     expect(negativeBlocks({ text: "lawyers", match: "PHRASE" }, "car accident lawyer")).toBe(false);
   });
 });
+
+describe("notes", () => {
+  it("notes a keyword that sits in more than one ad group", () => {
+    const rows = [
+      ...base,
+      { Campaign: C, "Ad Group": "Truck", "Ad Group Type": "Standard" },
+      { Campaign: C, "Ad Group": "Truck", Keyword: "car accident lawyer kennesaw", "Criterion Type": "Phrase" },
+    ];
+    const plan = parse(rows);
+    expect(plan.notes).toHaveLength(1);
+    expect(plan.notes[0].title).toBe("1 keyword is in more than one ad group");
+    expect(plan.notes[0].detail).toContain('"car accident lawyer kennesaw": Car Accident - Kennesaw, Truck');
+    // Different match types aren't the same keyword.
+    expect(parse(base).notes).toEqual([]);
+  });
+});

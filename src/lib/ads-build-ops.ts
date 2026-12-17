@@ -13,7 +13,7 @@
 // and final URL expansion opted out (both default off for Search, sent
 // anyway so a default change can't slip in).
 
-import type { BuildPlan, PlanCampaign, PlanLocation } from "./ads-build-csv";
+import type { BuildPlan, PlanCampaign, PlanLocation, PlanNote } from "./ads-build-csv";
 import type { RestErrorDetail } from "./google-ads-rest";
 
 export type ResolvedLocation = { id: string; canonicalName: string; targetType: string };
@@ -237,6 +237,8 @@ function campaignResource(c: PlanCampaign, resourceName: string, campaignBudget:
   };
 }
 
+const EXEMPTION_FIELDS = new Set(["exemptPolicyViolationKeys", "policyValidationParameter"]);
+
 // The one rule that keeps the builder from touching anything that exists:
 // every operation is `create`, never `update` or `remove`, and every
 // resource it names is a new (temporary) one.
@@ -246,7 +248,9 @@ export function assertCreateOnly(operations: Op[]): void {
     if (kinds.length !== 1) throw new Error(`Operation ${i} has ${kinds.length} kinds`);
     const body = op[kinds[0]] as Record<string, unknown>;
     const keys = Object.keys(body);
-    if (keys.length !== 1 || keys[0] !== "create") throw new Error(`Operation ${i} (${kinds[0]}) is not a create`);
+    // A create, optionally with the policy exemption Google allows on it.
+    const extra = keys.filter((k) => k !== "create");
+    if (!keys.includes("create") || extra.some((k) => !EXEMPTION_FIELDS.has(k))) throw new Error(`Operation ${i} (${kinds[0]}) is not a create`);
     const rn = (body.create as { resourceName?: string }).resourceName;
     if (rn !== undefined && !/\/-\d+$/.test(rn)) throw new Error(`Operation ${i} names an existing resource (${rn})`);
   }
@@ -275,4 +279,131 @@ export function mapGoogleErrors(errors: RestErrorDetail[], labels: OpLabel[]): G
       .join(" ");
     return { row: label?.row ?? null, campaign: label?.campaign ?? null, what: label?.what ?? null, message };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Policy exemptions
+//
+// Google's dry run flags keywords and ads its policies limit (personal
+// injury keywords come back under "Health in personalized advertising").
+// The Google Ads interface and Editor request the exemption for these
+// automatically; through the API it has to be requested per operation, or
+// the whole all-or-nothing request is refused. Only what Google itself
+// marks exemptible is exempted: a keyword violation with isExemptible, an
+// ad finding whose topics are all LIMITED. Anything else (a disapproval)
+// stays an error and blocks the build.
+// ---------------------------------------------------------------------------
+
+export type PolicyKey = { policyName: string; violatingText?: string };
+export type Exemption =
+  | { index: number; kind: "keyword"; keys: PolicyKey[] }
+  | { index: number; kind: "ad"; topics: string[] };
+
+const opIndex = (e: RestErrorDetail) => e.location?.fieldPathElements?.[0]?.index;
+
+// Splits a failed dry run into exemptions to request and errors that block.
+export function splitPolicyErrors(
+  errors: RestErrorDetail[],
+  operations: Op[],
+): { exemptions: Exemption[]; blocking: RestErrorDetail[] } {
+  const exemptions = new Map<number, Exemption>();
+  const blocking: RestErrorDetail[] = [];
+  for (const e of errors) {
+    const i = opIndex(e);
+    const kind = i !== undefined && operations[i] ? Object.keys(operations[i])[0] : null;
+    const v = e.details?.policyViolationDetails;
+    const f = e.details?.policyFindingDetails?.policyTopicEntries;
+    if (i !== undefined && kind === "adGroupCriterionOperation" && v?.isExemptible && v.key?.policyName) {
+      const ex = (exemptions.get(i) as Extract<Exemption, { kind: "keyword" }> | undefined) ?? { index: i, kind: "keyword", keys: [] };
+      const key: PolicyKey = { policyName: v.key.policyName, ...(v.key.violatingText ? { violatingText: v.key.violatingText } : {}) };
+      if (!ex.keys.some((k) => k.policyName === key.policyName && k.violatingText === key.violatingText)) ex.keys.push(key);
+      exemptions.set(i, ex);
+    } else if (i !== undefined && kind === "adGroupAdOperation" && f?.length && f.every((t) => t.type === "LIMITED" && t.topic)) {
+      const ex = (exemptions.get(i) as Extract<Exemption, { kind: "ad" }> | undefined) ?? { index: i, kind: "ad", topics: [] };
+      for (const t of f) if (!ex.topics.includes(t.topic!)) ex.topics.push(t.topic!);
+      exemptions.set(i, ex);
+    } else {
+      blocking.push(e);
+    }
+  }
+  return { exemptions: [...exemptions.values()].sort((a, b) => a.index - b.index), blocking };
+}
+
+export function mergeExemptions(a: Exemption[], b: Exemption[]): Exemption[] {
+  const out = new Map<number, Exemption>(a.map((x) => [x.index, structuredClone(x)]));
+  for (const x of b) {
+    const cur = out.get(x.index);
+    if (!cur) out.set(x.index, structuredClone(x));
+    else if (cur.kind === "keyword" && x.kind === "keyword") {
+      for (const k of x.keys) if (!cur.keys.some((c) => c.policyName === k.policyName && c.violatingText === k.violatingText)) cur.keys.push(k);
+    } else if (cur.kind === "ad" && x.kind === "ad") {
+      for (const t of x.topics) if (!cur.topics.includes(t)) cur.topics.push(t);
+    }
+  }
+  return [...out.values()].sort((x, y) => x.index - y.index);
+}
+
+// The operations with the exemptions attached (a new list; the input is
+// untouched). An exemption must point at the kind of operation it was made
+// for, or nothing is sent.
+export function applyExemptions(operations: Op[], exemptions: Exemption[]): Op[] {
+  const out = operations.map((op) => structuredClone(op));
+  for (const x of exemptions) {
+    const op = out[x.index];
+    const kind = op ? Object.keys(op)[0] : null;
+    if (x.kind === "keyword" && kind === "adGroupCriterionOperation") {
+      (op[kind] as Record<string, unknown>).exemptPolicyViolationKeys = x.keys;
+    } else if (x.kind === "ad" && kind === "adGroupAdOperation") {
+      (op[kind] as Record<string, unknown>).policyValidationParameter = { ignorablePolicyTopics: x.topics };
+    } else {
+      throw new Error(`Exemption for operation ${x.index} doesn't match it`);
+    }
+  }
+  assertCreateOnly(out);
+  return out;
+}
+
+// Facts worth knowing before building — never blocking.
+export type BuildNote = PlanNote;
+
+export const titleWord = (s: string) => s.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+// A campaign whose landing pages are for particular cities (/kennesaw/…,
+// /marietta/…) but whose only locations are whole states or countries
+// shows those city pages to everyone in the state.
+export function reachNotes(plan: BuildPlan, locations: Map<string, Array<ResolvedLocation | null>>): BuildNote[] {
+  const notes: BuildNote[] = [];
+  for (const c of plan.campaigns) {
+    const locs = locations.get(c.name) ?? [];
+    if (locs.length === 0 || c.locations.some((l) => l.kind === "radius")) continue;
+    const wide = locs.every((r) => r && (r.targetType === "State" || r.targetType === "Country"));
+    if (!wide) continue;
+    const area = locs.map((r) => r!.canonicalName.split(",")[0]).join(", ");
+    const areaWords = new Set(area.toLowerCase().split(/[\s,]+/));
+    const cities = new Set<string>();
+    for (const g of c.adGroups) {
+      for (const a of g.ads) {
+        try {
+          const first = new URL(a.finalUrl).pathname.split("/").filter(Boolean);
+          // A city segment: the first path part, or the one after a
+          // language prefix (/es/kennesaw/…). Pages that aren't places
+          // (/our-team/, /personal-injury-lawyer/) don't count.
+          const seg = first[0]?.length === 2 && first[1] ? first[1] : first[0];
+          if (seg && !/lawyer|attorney|team|about|contact|practice|injury|accident|abogado/.test(seg) && !areaWords.has(seg.replace(/-/g, " "))) {
+            cities.add(titleWord(seg));
+          }
+        } catch {
+          /* checked by the reader */
+        }
+      }
+    }
+    if (cities.size) {
+      notes.push({
+        row: c.row,
+        title: `"${c.name}" shows city pages to all of ${area}`,
+        detail: `Its ads land on ${[...cities].join(", ")} pages, but the campaign targets ${area} as a whole. Add the cities or a radius as locations if the ads should stay local.`,
+      });
+    }
+  }
+  return notes;
 }

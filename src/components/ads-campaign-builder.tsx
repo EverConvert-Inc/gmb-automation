@@ -3,6 +3,8 @@
 import { useState, type DragEvent } from "react";
 import {
   ChevronRight,
+  Info,
+  Scale,
   FileSpreadsheet,
   Layers,
   MapPin,
@@ -18,7 +20,7 @@ import { SectionCard } from "@/components/ui/section-card";
 import { ThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { decodeBuildFile, type BuildIssue, type PlanAd, type PlanAdGroup, type PlanCampaign, type PlanNegative } from "@/lib/ads-build-csv";
 import { locationLabel } from "@/lib/ads-build-ops";
-import type { BuildCheck, BuildResult, GoogleIssue } from "@/lib/google-ads-build";
+import type { BuildCheck, BuildNote, BuildResult, GoogleIssue, PolicyGroup } from "@/lib/google-ads-build";
 import { cn } from "@/lib/utils";
 
 // Campaign builder: upload a Google Ads Editor file, see exactly what it
@@ -120,7 +122,7 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
       const res = await fetch(`/api/ads/${clientId}/new-campaigns`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create", file: text, fingerprint: check.fingerprint }),
+        body: JSON.stringify({ action: "create", file: text, fingerprint: check.fingerprint, exemptions: check.exemptions }),
       });
       const body = (await res.json().catch(() => ({}))) as { result?: BuildResult; error?: string };
       const r = body.result;
@@ -308,7 +310,8 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
           )}
           {check.google?.ok && (
             <Banner tone="success" title="Google's dry run passed">
-              Google checked the exact request, ads and keywords included, and would accept it. Nothing has been created yet.
+              Google checked the exact request, ads and keywords included, and would accept it
+              {check.exemptions.length > 0 ? " with the policy exemptions listed below" : ""}. Nothing has been created yet.
             </Banner>
           )}
         </>
@@ -318,6 +321,10 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
           <IssueList issues={warnings} />
         </Banner>
       )}
+
+      {check.policy.length > 0 && <PolicyCard groups={check.policy} blocked={!!check.google && !check.google.ok} />}
+
+      {check.notes.length > 0 && phase.kind !== "created" && <NotesCard notes={check.notes} />}
 
       {usesMaxConv && check.goals && phase.kind !== "created" && <GoalsCard goals={check.goals} />}
 
@@ -369,6 +376,62 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
         </div>
       )}
     </div>
+  );
+}
+
+function PolicyCard({ groups, blocked }: { groups: PolicyGroup[]; blocked: boolean }) {
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  return (
+    <SectionCard
+      icon={<Scale className="h-4 w-4" />}
+      title="Google policy"
+      eyebrow={`${total} item${total === 1 ? "" : "s"} Google limits`}
+    >
+      <div className="space-y-4 text-sm">
+        <p className="text-muted-foreground">
+          Google&apos;s dry run flagged these under its ad policies and allows them with an exemption request.
+          {blocked
+            ? " Something else in the build was rejected (above), so nothing will be sent yet."
+            : " The build sends that request for each one. Google reviews them after they're created, and the status shows next to each keyword or ad in Google Ads."}
+        </p>
+        {groups.map((g) => (
+          <div key={g.policy}>
+            <div className="mb-1.5 flex items-center gap-2">
+              <Badge variant="amber" size="sm">{g.policy}</Badge>
+              <span className="text-xs text-muted-foreground">
+                {g.items.length} item{g.items.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <ul className="flex flex-wrap gap-1.5">
+              {g.items.map((i, n) => (
+                <li key={n} className="rounded border bg-background px-2 py-0.5 text-xs" title={i.campaign ?? undefined}>
+                  {i.what ?? "item"}
+                  {i.row !== null && <span className="ml-1 font-mono text-[10px] text-muted-foreground">row {i.row}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </SectionCard>
+  );
+}
+
+function NotesCard({ notes }: { notes: BuildNote[] }) {
+  return (
+    <SectionCard icon={<Info className="h-4 w-4" />} title="Worth knowing" eyebrow="Doesn't block the build">
+      <ul className="space-y-3 text-sm">
+        {notes.map((n, i) => (
+          <li key={i}>
+            <div className="font-medium">
+              <RowRef row={n.row} />
+              {n.title}
+            </div>
+            <p className="mt-0.5 text-muted-foreground">{n.detail}</p>
+          </li>
+        ))}
+      </ul>
+    </SectionCard>
   );
 }
 

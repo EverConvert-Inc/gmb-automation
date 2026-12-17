@@ -47,6 +47,9 @@ export async function POST(req: Request) {
       languages: check.languages,
       google: check.google,
       goals: check.goals,
+      policy: check.policy.map((g) => ({ policy: g.policy, count: g.items.length, items: g.items })),
+      notes: check.notes,
+      exemptions: check.exemptions.length,
       ready: check.ready,
     });
   } catch (err) {
