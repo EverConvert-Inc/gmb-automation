@@ -34,7 +34,7 @@ type Phase =
   | { kind: "checking"; fileName: string }
   | { kind: "checked"; fileName: string; text: string; check: BuildCheck; confirm: boolean; createError?: string; createUnknown?: boolean }
   | { kind: "creating"; fileName: string; text: string; check: BuildCheck }
-  | { kind: "created"; fileName: string; check: BuildCheck; campaigns: Array<{ name: string; id: string }>; operationCount: number };
+  | { kind: "created"; fileName: string; check: BuildCheck; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[] };
 
 const INT = new Intl.NumberFormat("en-US");
 
@@ -127,7 +127,7 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
       const body = (await res.json().catch(() => ({}))) as { result?: BuildResult; error?: string };
       const r = body.result;
       if (r?.ok) {
-        setPhase({ kind: "created", fileName, check, campaigns: r.campaigns, operationCount: r.operationCount });
+        setPhase({ kind: "created", fileName, check, campaigns: r.campaigns, operationCount: r.operationCount, notBuilt: r.notBuilt });
         return;
       }
       // After any refused create, the build must be checked again (and
@@ -283,6 +283,13 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
             {INT.format(phase.operationCount)} items created. Review them in Google Ads and enable each campaign when it&apos;s ready.
           </p>
         </Banner>
+      ) : null}
+      {phase.kind === "created" ? (
+        phase.notBuilt.length > 0 && (
+          <Banner tone="warning" title={`${phase.notBuilt.length} item${phase.notBuilt.length === 1 ? " wasn't" : "s weren't"} built — add or fix in Google Ads`}>
+            <IssueList issues={phase.notBuilt} />
+          </Banner>
+        )
       ) : (
         <>
           {phase.kind === "checked" && phase.createError && (
@@ -299,12 +306,22 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
             </Banner>
           )}
           {errors.length > 0 && (
-            <Banner tone="error" title={`${errors.length} problem${errors.length === 1 ? "" : "s"} in the file block this build`}>
+            <Banner
+              tone={check.ready ? "warning" : "error"}
+              title={check.ready
+                ? `${errors.length} item${errors.length === 1 ? "" : "s"} in the file won't be built — the rest will`
+                : `${errors.length} problem${errors.length === 1 ? "" : "s"} in the file`}
+            >
               <IssueList issues={errors} />
             </Banner>
           )}
           {check.google && !check.google.ok && (
-            <Banner tone="error" title="Google's dry run rejected the build — nothing was created">
+            <Banner
+              tone={check.ready ? "warning" : "error"}
+              title={check.ready
+                ? `Google will refuse ${check.google.issues.length} item${check.google.issues.length === 1 ? "" : "s"} — they'll be left out, everything else is built`
+                : "Google's dry run failed — nothing was created"}
+            >
               <IssueList issues={check.google.issues} />
             </Banner>
           )}
@@ -338,7 +355,7 @@ export function CampaignBuilder({ clientId, customerId }: { clientId: string; cu
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm">
                 Create <b>{INT.format(c.campaigns)}</b> paused campaign{c.campaigns === 1 ? "" : "s"} ({INT.format(check.operationCount)} items) in{" "}
-                <b>{accountLabel}</b>? All of it is created, or none of it.
+                <b>{accountLabel}</b>? Everything Google accepts is created; the items listed above are left out for you to add in Google Ads.
               </p>
               <div className="flex shrink-0 gap-2">
                 <Button type="button" variant="outline" onClick={() => setPhase({ ...phase, confirm: false })}>

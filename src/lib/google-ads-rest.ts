@@ -108,20 +108,23 @@ export async function restSearch(
 
 export type MutateResponse = {
   mutateOperationResponses?: Array<Record<string, { resourceName?: string } | undefined>>;
+  // partialFailure only: what Google refused (the rest was applied).
+  partialFailureError?: { message?: string; details?: Array<{ errors?: RestErrorDetail[] }> };
 };
 
-// GoogleAdsService.Mutate. partialFailure is always false: the whole request
-// applies or none of it does.
+// GoogleAdsService.Mutate. partialFailure false (default): the whole request
+// applies or none of it does. true: Google applies what it accepts and
+// returns the rest in partialFailureError.
 export async function restMutate(
   token: string,
   customerId: string,
   mutateOperations: unknown[],
-  opts: { validateOnly: boolean; loginCustomerId?: string | null },
+  opts: { validateOnly: boolean; loginCustomerId?: string | null; partialFailure?: boolean },
 ): Promise<MutateResponse> {
   const res = await fetch(`${API}/customers/${normalizeCustomerId(customerId)}/googleAds:mutate`, {
     method: "POST",
     headers: headers(token, opts.loginCustomerId),
-    body: JSON.stringify({ mutateOperations, partialFailure: false, validateOnly: opts.validateOnly, responseContentType: "RESOURCE_NAME_ONLY" }),
+    body: JSON.stringify({ mutateOperations, partialFailure: !!opts.partialFailure, validateOnly: opts.validateOnly, responseContentType: "RESOURCE_NAME_ONLY" }),
   });
   const json = (await res.json().catch(() => null)) as MutateResponse | null;
   if (!res.ok) throw toError(res.status, json);

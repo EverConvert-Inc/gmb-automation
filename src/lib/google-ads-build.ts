@@ -21,7 +21,7 @@ import { eq } from "drizzle-orm";
 import { db } from "./db/client";
 import { oauthCredentials, ppcClients } from "./db/schema";
 import { decryptString } from "./crypto";
-import { hasErrors, parseBuildFile, planCounts, type BuildIssue, type BuildPlan } from "./ads-build-csv";
+import { parseBuildFile, planCounts, type BuildIssue, type BuildPlan } from "./ads-build-csv";
 import {
   applyExemptions,
   buildOperations,
@@ -66,7 +66,8 @@ export type BuildCheck = {
   // campaign name -> per plan location: Google's place, null for a radius
   locations: Record<string, Array<ResolvedLocation | null>>;
   languages: Record<string, string>; // language as written -> Google's name
-  // Google's dry run: null = not run (the file has errors).
+  // Google's dry run: null = not run. ok false + ready = Google refuses
+  // these items; they're left out and the rest is built.
   google: { ok: boolean; issues: GoogleIssue[] } | null;
   // What Maximize conversions would bid on (the account's default goals).
   goals: BiddingGoal[] | null;
@@ -79,7 +80,7 @@ export type BuildCheck = {
 };
 
 export type BuildResult =
-  | { ok: true; campaigns: Array<{ name: string; id: string }>; operationCount: number }
+  | { ok: true; campaigns: Array<{ name: string; id: string }>; operationCount: number; notBuilt: GoogleIssue[] }
   // unknown: Google never answered, so whether it was created is unknown.
   | { ok: false; error: string; check?: BuildCheck; unknown?: boolean };
 
@@ -268,7 +269,34 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
     goals: l.goals,
     notes: [...base.notes, ...l.notes].sort((a, b) => (a.row ?? 0) - (b.row ?? 0)),
   };
-  if (hasErrors(plan)) return { check: result, creds, operations: null, labels: [] };
+  // Build what can be built. A file-wide problem stops everything; any
+  // other error leaves out just the item on that row (a campaign with an
+  // error leaves out the whole campaign, so nothing is built with a wrong
+  // setting). A column the builder doesn't handle is listed, not blocking.
+  const errs = plan.issues.filter((i) => i.level === "error");
+  if (errs.some((i) => i.row === null || i.row === 1) || plan.campaigns.length === 0) {
+    return { check: result, creds, operations: null, labels: [] };
+  }
+  const bad = new Set(errs.filter((i) => !i.message.startsWith('Column "')).map((i) => i.row));
+  plan.campaigns = plan.campaigns.filter((c) => {
+    if (bad.has(c.row)) return false;
+    const hadLocations = c.locations.length > 0;
+    c.locations = c.locations.filter((x) => !bad.has(x.row));
+    if (hadLocations && c.locations.length === 0) {
+      plan.issues.push({ row: c.row, level: "error", message: `"${c.name}" isn't built: none of its locations could be used, and without one it would target every country.` });
+      return false;
+    }
+    c.negatives = c.negatives.filter((x) => !bad.has(x.row));
+    c.adGroups = c.adGroups.filter((g) => !bad.has(g.row));
+    for (const g of c.adGroups) {
+      g.keywords = g.keywords.filter((x) => !bad.has(x.row));
+      g.negatives = g.negatives.filter((x) => !bad.has(x.row));
+      g.ads = g.ads.filter((x) => !bad.has(x.row));
+    }
+    return true;
+  });
+  result.counts = planCounts(plan);
+  if (plan.campaigns.length === 0) return { check: result, creds, operations: null, labels: [] };
 
   const { operations, labels } = buildOperations(creds.customerId, plan, l.resolved);
   result.operationCount = operations.length;
@@ -304,18 +332,24 @@ async function check(clientId: string, fileText: string, dryRun: boolean, exempt
     } catch (e) {
       if (!(e instanceof GoogleAdsRestError)) throw e;
       const split = splitPolicyErrors(e.errors, operations);
-      if (e.errors.length === 0 || split.blocking.length > 0 || split.exemptions.length === 0) {
-        result.google = {
-          ok: false,
-          // Only what blocks; exemptible items are listed under policy.
-          issues: e.errors.length ? mapGoogleErrors(split.blocking.length ? split.blocking : e.errors, labels) : [{ row: null, campaign: null, what: null, message: e.message }],
-        };
-        limited.push(...e.errors.filter((x) => !split.blocking.includes(x)));
-        result.policy = policyGroups(limited, labels);
+      if (e.errors.length === 0) {
+        result.google = { ok: false, issues: [{ row: null, campaign: null, what: null, message: e.message }] };
         return { check: result, creds, operations: null, labels };
       }
-      limited.push(...e.errors);
+      limited.push(...e.errors.filter((x) => !split.blocking.includes(x)));
       exemptions = mergeExemptions(exemptions, split.exemptions);
+      if (split.blocking.length > 0 && split.exemptions.length === 0) {
+        // Only refusals left: Create sends with partialFailure, so Google
+        // builds everything else and leaves these out (and anything under
+        // a refused campaign or ad group). Listed as "won't be built".
+        const final = applyExemptions(operations, exemptions);
+        result.google = { ok: false, issues: mapGoogleErrors(split.blocking, labels) };
+        result.exemptions = exemptions;
+        result.policy = policyGroups(limited, labels);
+        result.fingerprint = fingerprintOf(creds.customerId, final);
+        result.ready = true;
+        return { check: result, creds, operations: final, labels };
+      }
     }
   }
   result.google = { ok: false, issues: [{ row: null, campaign: null, what: null, message: `Google was still flagging new items after ${MAX_DRY_RUNS} dry runs.` }] };
@@ -370,14 +404,24 @@ export async function createBuild(clientId: string, fileText: string, fingerprin
     return { ok: false, error: "The build changed since it was checked (the file or the account). Nothing was created — check it again.", check: notReady };
   }
   try {
-    const res = await restMutate(creds.token, creds.customerId, operations, { validateOnly: false, loginCustomerId: creds.loginCustomerId });
+    // partialFailure: Google builds everything it accepts and returns the
+    // rest; nothing it refuses blocks the rest of the build.
+    const res = await restMutate(creds.token, creds.customerId, operations, { validateOnly: false, loginCustomerId: creds.loginCustomerId, partialFailure: true });
     const campaigns: Array<{ name: string; id: string }> = [];
-    let i = 0;
-    for (const r of res.mutateOperationResponses ?? []) {
-      const rn = r.campaignResult?.resourceName;
-      if (rn) campaigns.push({ name: c.plan.campaigns[i++]?.name ?? "", id: rn.split("/").pop() ?? "" });
-    }
-    return { ok: true, campaigns, operationCount: operations.length };
+    let built = 0;
+    (res.mutateOperationResponses ?? []).forEach((r, idx) => {
+      const values = Object.values(r ?? {}).filter((v) => v?.resourceName);
+      if (values.length) built++;
+      const rn = r?.campaignResult?.resourceName;
+      if (rn) campaigns.push({ name: labels[idx]?.campaign ?? "", id: rn.split("/").pop() ?? "" });
+    });
+    const refused = (res.partialFailureError?.details ?? []).flatMap((d) => d.errors ?? []);
+    const notBuilt = [
+      ...c.plan.issues.filter((x) => x.level === "error").map((x) => ({ row: x.row, campaign: null, what: null, message: x.message })),
+      ...mapGoogleErrors(refused, labels),
+    ];
+    if (built === 0) return { ok: false, error: `Google built nothing: ${notBuilt.map((x) => (x.row ? `Row ${x.row}: ${x.message}` : x.message)).join(" · ")}` };
+    return { ok: true, campaigns, operationCount: built, notBuilt };
   } catch (e) {
     // Google answered with an error: the request is all-or-nothing, so
     // nothing was created.

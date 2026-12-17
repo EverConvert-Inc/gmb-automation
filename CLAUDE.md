@@ -274,8 +274,10 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   handle that has values is an error, never dropped) → `google-ads-build.ts` resolves
   locations/languages live, refuses names already in the account, and Google dry-runs the exact
   request (`validateOnly`) → Create re-derives the request from the file and only sends it if it's
-  byte-identical to the dry-run one (fingerprint). One v26 REST mutate (`google-ads-rest.ts`),
-  `partialFailure` off — all of it or none. Every op is a create (`assertCreateOnly`); campaigns
+  byte-identical to the dry-run one (fingerprint). Builds what it can: a row with an error is left
+  out (a campaign with an error, or that loses all its locations, is left out whole), Google's
+  refusals are left out via one v26 REST mutate with `partialFailure` on (`google-ads-rest.ts`),
+  and everything not built is listed on the page. Every op is a create (`assertCreateOnly`); campaigns
   are always PAUSED; budgets `explicitlyShared:false` (Google defaults shared); AI Max and
   auto-created text/final URL expansion sent off. Editor's "Broad match keywords" is gone from the
   API (`keywordMatchType` rejected) — "On" is refused. Every operation, dry runs included, counts
