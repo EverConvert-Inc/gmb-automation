@@ -95,6 +95,7 @@ const TABS = [
   { key: "conversions", label: "Conversion audit" },
   { key: "search-terms", label: "Search terms" },
   { key: "keywords", label: "Keywords" },
+  { key: "new-campaigns", label: "Build campaigns" },
 ] as const;
 
 export type AdsDashboardTab = (typeof TABS)[number]["key"];
@@ -108,11 +109,14 @@ export function AdsDashboardHeader({
   tab,
   window: w,
   showSync = true,
+  showWindow = true,
 }: {
   client: { id: string; name: string };
   tab: AdsDashboardTab;
   window: AdsDashboardWindow;
   showSync?: boolean;
+  // The date range and comparison controls (off for tabs with no window).
+  showWindow?: boolean;
 }) {
   const versus = COMPARE_MODES.find((m) => m.key === w.mode)?.versus ?? "";
   return (
@@ -155,34 +159,36 @@ export function AdsDashboardHeader({
         ))}
       </nav>
 
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <PpcDateRangeFilter from={w.from} to={w.to} />
-          <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs">
-            <span className="text-muted-foreground">Compare</span>
-            <div className="inline-flex gap-1">
-              {COMPARE_MODES.map((m) => (
-                <Link
-                  key={m.key}
-                  href={query(w, m.key)}
-                  aria-current={m.key === w.mode ? "true" : undefined}
-                  className={
-                    m.key === w.mode
-                      ? "rounded-full border border-brand bg-brand/10 px-2.5 py-1 font-medium text-foreground"
-                      : "rounded-full border border-border bg-background px-2.5 py-1 text-muted-foreground hover:border-foreground/40 hover:text-foreground"
-                  }
-                >
-                  {m.label}
-                </Link>
-              ))}
+      {showWindow && (
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <PpcDateRangeFilter from={w.from} to={w.to} />
+            <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs">
+              <span className="text-muted-foreground">Compare</span>
+              <div className="inline-flex gap-1">
+                {COMPARE_MODES.map((m) => (
+                  <Link
+                    key={m.key}
+                    href={query(w, m.key)}
+                    aria-current={m.key === w.mode ? "true" : undefined}
+                    className={
+                      m.key === w.mode
+                        ? "rounded-full border border-brand bg-brand/10 px-2.5 py-1 font-medium text-foreground"
+                        : "rounded-full border border-border bg-background px-2.5 py-1 text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+                    }
+                  >
+                    {m.label}
+                  </Link>
+                ))}
+              </div>
+              <span className="text-muted-foreground">
+                {fmtDay(w.from)} – {fmtDay(w.to)} {versus}: {fmtDay(w.prior.from)} –{" "}
+                {fmtDay(w.prior.to)}
+              </span>
             </div>
-            <span className="text-muted-foreground">
-              {fmtDay(w.from)} – {fmtDay(w.to)} {versus}: {fmtDay(w.prior.from)} –{" "}
-              {fmtDay(w.prior.to)}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </>
   );
 }

@@ -269,6 +269,17 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   throwaway diagnostic): questions with answers computed from the same data, graded for
   the right accounts, order and figures. Run it after changing the prompt
   (`ads-assistant-prompt.ts`), the model or the data snapshot.
+- **Campaign builder** (`/ads/[id]/new-campaigns`, the only place the app creates anything in Google Ads):
+  upload a Google Ads Editor file → `ads-build-csv.ts` reads it strictly (a column it doesn't
+  handle that has values is an error, never dropped) → `google-ads-build.ts` resolves
+  locations/languages live, refuses names already in the account, and Google dry-runs the exact
+  request (`validateOnly`) → Create re-derives the request from the file and only sends it if it's
+  byte-identical to the dry-run one (fingerprint). One v26 REST mutate (`google-ads-rest.ts`),
+  `partialFailure` off — all of it or none. Every op is a create (`assertCreateOnly`); campaigns
+  are always PAUSED; budgets `explicitlyShared:false` (Google defaults shared); AI Max and
+  auto-created text/final URL expansion sent off. Editor's "Broad match keywords" is gone from the
+  API (`keywordMatchType` rejected) — "On" is refused. Every operation, dry runs included, counts
+  toward the API's daily quota, so Create doesn't dry-run a second time. Search only.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change
