@@ -699,6 +699,15 @@ export const ppcSearchTermsDaily = pgTable(
     keywordMatchType: text("keyword_match_type").notNull().default(""),
     // How the term matched: EXACT | NEAR_EXACT | PHRASE | NEAR_PHRASE | BROAD.
     searchTermMatchType: text("search_term_match_type").notNull().default(""),
+    // Google's own state for the term in this ad group as of the sync:
+    // NONE | ADDED (it is a keyword) | EXCLUDED (it is a negative) |
+    // ADDED_EXCLUDED. Empty on rows synced before the column existed.
+    status: text("status").notNull().default(""),
+    // The negative keyword that blocks this term here today, as readable
+    // text ('"geico" phrase · list Competitors'), or empty. Recomputed for
+    // every stored row of the client on each sync and after the app adds
+    // negatives, from ppc_negative_keywords — see ads-negative-match.ts.
+    blockedBy: text("blocked_by").notNull().default(""),
     clicks: integer("clicks").notNull().default(0),
     impressions: integer("impressions").notNull().default(0),
     costMicros: bigint("cost_micros", { mode: "bigint" })
@@ -772,6 +781,176 @@ export const ppcSearchCampaignsDaily = pgTable(
       t.ppcClientId,
       t.date,
     ),
+  }),
+).enableRLS();
+
+// A search term's conversions split by conversion action, from
+// search_term_view segmented by segments.conversion_action (Google rejects
+// clicks/cost alongside that segment, so this is its own pull and table).
+// Same sync run and window as ppc_search_terms_daily, replaced together.
+// `conversions` is what the account counts; `all_conversions` also carries
+// secondary actions (live: CallRail's Signed / Qualified uploads arrive
+// only there). `bucket` is ads-reconciliation-auto's bucketFor() at sync
+// time (calls | forms | signed | qualified | taps | other) so SQL readers
+// can tell a lead from a phone tap; type/category/origin/name are kept so
+// it can be recomputed.
+export const ppcSearchTermConversionsDaily = pgTable(
+  "ppc_search_term_conversions_daily",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    date: date("date").notNull(),
+    googleAdsCampaignId: text("google_ads_campaign_id").notNull(),
+    adGroupId: text("ad_group_id").notNull(),
+    searchTerm: text("search_term").notNull(),
+    searchTermHash: text("search_term_hash").notNull(),
+    conversionActionId: text("conversion_action_id").notNull(),
+    actionName: text("action_name").notNull().default(""),
+    actionType: text("action_type").notNull().default(""),
+    actionCategory: text("action_category").notNull().default(""),
+    actionOrigin: text("action_origin").notNull().default(""),
+    bucket: text("bucket").notNull().default("other"),
+    conversions: numeric("conversions", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0"),
+    allConversions: numeric("all_conversions", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0"),
+    ingestedAt: timestamp("ingested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uniq: unique("ppc_search_term_conversions_daily_unique").on(
+      t.ppcClientId,
+      t.date,
+      t.adGroupId,
+      t.searchTermHash,
+      t.conversionActionId,
+    ),
+    clientDateIdx: index("ppc_search_term_conversions_daily_client_date_idx").on(
+      t.ppcClientId,
+      t.date,
+    ),
+  }),
+).enableRLS();
+
+// Performance Max search terms (campaign_search_term_view), clicks > 0, per
+// campaign per day. Kept apart from ppc_search_terms_daily on purpose: that
+// table is Search-only and is subtracted against Search campaign totals, and
+// PMax terms have no ad group, keyword or match type. Migrated Local
+// Services campaigns (see campaignChannel) are never stored here.
+export const ppcPmaxSearchTermsDaily = pgTable(
+  "ppc_pmax_search_terms_daily",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    date: date("date").notNull(),
+    googleAdsCampaignId: text("google_ads_campaign_id").notNull(),
+    campaignName: text("campaign_name").notNull(),
+    searchTerm: text("search_term").notNull(),
+    searchTermHash: text("search_term_hash").notNull(),
+    blockedBy: text("blocked_by").notNull().default(""),
+    clicks: integer("clicks").notNull().default(0),
+    impressions: integer("impressions").notNull().default(0),
+    costMicros: bigint("cost_micros", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+    conversions: numeric("conversions", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0"),
+    ingestedAt: timestamp("ingested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uniq: unique("ppc_pmax_search_terms_daily_unique").on(
+      t.ppcClientId,
+      t.date,
+      t.googleAdsCampaignId,
+      t.searchTermHash,
+    ),
+    clientDateIdx: index("ppc_pmax_search_terms_daily_client_date_idx").on(
+      t.ppcClientId,
+      t.date,
+    ),
+  }),
+).enableRLS();
+
+// Every negative keyword an account has today, wherever it lives: on a
+// campaign, on an ad group, or in a shared negative list. Current state, not
+// history — each sync replaces the client's rows, and the app appends the
+// ones it creates. level: campaign | ad_group | list. The id columns that
+// don't apply to a level are empty strings.
+export const ppcNegativeKeywords = pgTable(
+  "ppc_negative_keywords",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    level: text("level").notNull(),
+    googleAdsCampaignId: text("google_ads_campaign_id").notNull().default(""),
+    adGroupId: text("ad_group_id").notNull().default(""),
+    sharedSetId: text("shared_set_id").notNull().default(""),
+    keywordText: text("keyword_text").notNull(),
+    matchType: text("match_type").notNull(), // EXACT | PHRASE | BROAD
+    ingestedAt: timestamp("ingested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    clientIdx: index("ppc_negative_keywords_client_idx").on(t.ppcClientId),
+  }),
+).enableRLS();
+
+// The account's shared negative keyword lists and the campaigns each is
+// attached to (campaign_ids: Google campaign ids, a jsonb string array).
+// account_level = attached to the whole account, so it applies to every
+// campaign. Replaced per client on each sync, like ppc_negative_keywords.
+export const ppcNegativeLists = pgTable(
+  "ppc_negative_lists",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    sharedSetId: text("shared_set_id").notNull(),
+    name: text("name").notNull(),
+    campaignIds: jsonb("campaign_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    accountLevel: boolean("account_level").notNull().default(false),
+    ingestedAt: timestamp("ingested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uniq: unique("ppc_negative_lists_unique").on(t.ppcClientId, t.sharedSetId),
+  }),
+).enableRLS();
+
+// A record of every batch of negative keywords the app sent to Google Ads:
+// who, where to, what was asked for, and what Google created or refused.
+// Append-only.
+export const ppcNegativeKeywordSends = pgTable(
+  "ppc_negative_keyword_sends",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    ppcClientId: uuid("ppc_client_id")
+      .notNull()
+      .references(() => ppcClients.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: text("created_by").notNull().default(""),
+    requested: jsonb("requested").notNull(),
+    result: jsonb("result").notNull(),
+  },
+  (t) => ({
+    clientIdx: index("ppc_negative_keyword_sends_client_idx").on(t.ppcClientId, t.createdAt),
   }),
 ).enableRLS();
 

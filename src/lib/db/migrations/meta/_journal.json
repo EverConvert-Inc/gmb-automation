@@ -505,6 +505,13 @@
       "when": 1797448895598,
       "tag": "0071_review_stale_alert",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797869914539,
+      "tag": "0072_search_terms_review",
+      "breakpoints": true
     }
   ]
 }
