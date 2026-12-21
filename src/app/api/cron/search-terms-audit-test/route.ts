@@ -5,6 +5,9 @@ import { oauthCredentials, ppcClients } from "@/lib/db/schema";
 import { decryptString } from "@/lib/crypto";
 import { restAccessToken, restMutate, restSearch } from "@/lib/google-ads-rest";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
+import { pullAccountNegatives, pullPmaxSearchTerms, pullSearchTermConversions } from "@/lib/google-ads-search-terms";
+import { getCustomer } from "@/lib/google-ads";
+import { enums } from "google-ads-api";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -246,6 +249,65 @@ export async function GET(req: Request) {
       { validateOnly: true, loginCustomerId: login },
     );
     return { accepted: true, campaignId: firstCampaignId };
+  });
+
+  // Round 2: the real pull functions the upgrade will use.
+  const creds = { token, customerId, loginCustomerId: login };
+  await probe("pullConversions", async () => {
+    const rows = await pullSearchTermConversions(creds, from, to);
+    const byBucket: Record<string, { conversions: number; allConversions: number }> = {};
+    for (const r of rows) {
+      const b = (byBucket[r.bucket] ??= { conversions: 0, allConversions: 0 });
+      b.conversions += r.conversions;
+      b.allConversions += r.allConversions;
+    }
+    return { rows: rows.length, byBucket, actions: [...new Set(rows.map((r) => `${r.actionName} | ${r.actionType} | ${r.actionCategory} | ${r.actionOrigin} -> ${r.bucket}`))] };
+  });
+  await probe("pullNegatives", async () => {
+    const n = await pullAccountNegatives(creds);
+    const by: Record<string, number> = {};
+    for (const x of n.negatives) by[`${x.level}:${x.matchType}`] = (by[`${x.level}:${x.matchType}`] ?? 0) + 1;
+    return { total: n.negatives.length, by, lists: n.lists.map((l) => ({ id: l.sharedSetId, name: l.name, campaigns: l.campaignIds.length, accountLevel: l.accountLevel })) };
+  });
+  await probe("pullPmax", async () => {
+    const rows = await pullPmaxSearchTerms(creds, from, to);
+    return { rows: rows.length, clicks: rows.reduce((n, r) => n + r.clicks, 0), cost: Number(rows.reduce((n, r) => n + r.costMicros, 0n)) / 1e6, campaigns: [...new Set(rows.map((r) => r.campaignName))] };
+  });
+  await probe("pmaxConversionAction", async () => {
+    const rows = (await search(
+      `SELECT campaign.id, campaign_search_term_view.search_term, segments.date, segments.conversion_action, segments.conversion_action_name, metrics.conversions, metrics.all_conversions FROM campaign_search_term_view WHERE ${range} AND campaign.advertising_channel_type = 'PERFORMANCE_MAX'`,
+    )) as R[];
+    return { rows: rows.length, conversions: totals(rows).conversions, sample: rows.slice(0, 2) };
+  });
+  await probe("libraryStatus", async () => {
+    const cred2 = decryptString(cred.refreshTokenEncrypted);
+    const rows = (await getCustomer(cred2, customerId, login).query(
+      `SELECT ad_group.id, search_term_view.search_term, search_term_view.status, segments.keyword.info.text, segments.date, metrics.clicks FROM search_term_view WHERE ${range} AND metrics.clicks > 0`,
+    )) as Array<{ search_term_view?: { status?: unknown } }>;
+    const counts: Record<string, number> = {};
+    const map = (enums as unknown as Record<string, Record<number, string> | undefined>).SearchTermTargetingStatus;
+    for (const r of rows) {
+      const raw = r.search_term_view?.status;
+      const k = `${String(raw)} -> ${typeof raw === "number" ? map?.[raw] : raw}`;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return counts;
+  });
+  await probe("validateOnlyTargets", async () => {
+    const cid = customerId.replace(/-/g, "");
+    const [ag] = (await search(`SELECT ad_group.id FROM ad_group WHERE ad_group.status != 'REMOVED' AND campaign.advertising_channel_type = 'SEARCH' AND campaign.status != 'REMOVED' LIMIT 1`)) as R[];
+    const [ss] = (await search(`SELECT shared_set.id FROM shared_set WHERE shared_set.type = 'NEGATIVE_KEYWORDS' AND shared_set.status = 'ENABLED' LIMIT 1`)) as R[];
+    const [pm] = (await search(`SELECT campaign.id FROM campaign WHERE campaign.advertising_channel_type = 'PERFORMANCE_MAX' AND campaign.status != 'REMOVED' LIMIT 1`)) as R[];
+    const kw = (matchType: string) => ({ text: "zz audit probe never applied", matchType });
+    const ops: unknown[] = [];
+    if (ag) ops.push({ adGroupCriterionOperation: { create: { adGroup: `customers/${cid}/adGroups/${ag.adGroup?.id}`, negative: true, keyword: kw("PHRASE") } } });
+    if (ss) ops.push({ sharedCriterionOperation: { create: { sharedSet: `customers/${cid}/sharedSets/${ss.sharedSet?.id}`, keyword: kw("BROAD") } } });
+    if (pm) ops.push({ campaignCriterionOperation: { create: { campaign: `customers/${cid}/campaigns/${pm.campaign?.id}`, negative: true, keyword: kw("EXACT") } } });
+    // A duplicate of an existing campaign negative, to see what Google says.
+    const [dup] = (await search(`SELECT campaign.id, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type FROM campaign_criterion WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD' AND campaign.status != 'REMOVED' LIMIT 1`)) as R[];
+    if (dup) ops.push({ campaignCriterionOperation: { create: { campaign: `customers/${cid}/campaigns/${dup.campaign?.id}`, negative: true, keyword: dup.campaignCriterion?.keyword } } });
+    const res = await restMutate(token, customerId, ops, { validateOnly: true, loginCustomerId: login, partialFailure: true });
+    return { ops: ops.length, kinds: ops.map((o) => Object.keys(o as object)[0]), partialFailureError: res.partialFailureError ?? null };
   });
 
   return NextResponse.json({ ...out, live });
