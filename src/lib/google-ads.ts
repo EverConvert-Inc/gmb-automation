@@ -816,6 +816,9 @@ export type SearchTermDailyRow = {
   keywordText: string;
   keywordMatchType: string;
   searchTermMatchType: string;
+  // Google's state for the term in this ad group today: NONE | ADDED |
+  // EXCLUDED | ADDED_EXCLUDED. Selecting it changes no row (checked live).
+  status: string;
   clicks: number;
   impressions: number;
   costMicros: bigint;
@@ -862,7 +865,8 @@ export async function pullSearchTermDaily(
       campaign.name,
       ad_group.id,
       ad_group.name,
-      search_term_view.search_term,`;
+      search_term_view.search_term,
+      search_term_view.status,`;
   type Raw = Array<Record<string, Record<string, unknown> | undefined>>;
   const [withKeyword, allTerms] = (await Promise.all([
     customer.query(`
@@ -898,6 +902,7 @@ export async function pullSearchTermDaily(
         segments.search_term_match_type == null
           ? ""
           : decodeEnum("SearchTermMatchType", segments.search_term_match_type),
+      status: view.status == null ? "" : decodeEnum("SearchTermTargetingStatus", view.status),
       clicks: Number(metrics.clicks ?? 0),
       impressions: Number(metrics.impressions ?? 0),
       costMicros: BigInt((metrics.cost_micros as number | string | undefined) ?? 0),

@@ -1,14 +1,14 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { Ban, ChevronDown, CircleDollarSign, EyeOff, MousePointerClick, Scale, Search, Target } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import Link from "next/link";
+import { Ban, CircleDollarSign, EyeOff, Scale, ShieldCheck, Target } from "lucide-react";
+import { SearchTermsReview } from "@/components/ads-search-terms-review";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatTile } from "@/components/ui/stat-tile";
 import {
   AdsDashboardHeader,
   Change,
   fmtConv,
-  fmtCostPerConv,
   fmtDay,
   fmtInt,
   fmtUsd,
@@ -22,7 +22,8 @@ import {
 import {
   getAdsDashboardClient,
   getSearchTermsReport,
-  type SearchTermRow,
+  getSearchTermsReview,
+  type SearchTermChannel,
   type Totals,
 } from "@/lib/queries-ads-dashboard";
 import { isFullySynced, resolveWindow } from "@/lib/ads-dashboard-compare";
@@ -31,89 +32,6 @@ import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { title: "Search terms" };
-
-const TOP_N = 50;
-
-function TermCell({ r }: { r: SearchTermRow }) {
-  return (
-    <td className={TD}>
-      <div className="font-medium">{r.searchTerm}</div>
-      <div className="text-[10px] text-muted-foreground">
-        {r.keywords.length > 0 ? `Keyword: ${r.keywords.join(", ")}` : null}
-        {r.hasKeywordless && (
-          <Badge variant="outline" size="sm" className={r.keywords.length > 0 ? "ml-1.5" : undefined}>
-            no keyword
-          </Badge>
-        )}
-      </div>
-    </td>
-  );
-}
-
-type TermTableProps = { rows: SearchTermRow[]; showConversions: boolean; comparable: boolean };
-
-function TermTable({ rows, showConversions, comparable }: TermTableProps) {
-  return (
-    <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-sm">
-        <thead className={THEAD}>
-          <tr>
-            <th className={TH}>Search term</th>
-            <th className={THR}>Clicks</th>
-            <th className={THR}>Cost</th>
-            <th className={THR}>Cost change</th>
-            {showConversions && <th className={THR}>Conversions</th>}
-            {showConversions && <th className={THR}>Cost / conv.</th>}
-          </tr>
-        </thead>
-        <tbody className="divide-y">
-          {rows.map((r) => (
-            <tr key={r.searchTerm}>
-              <TermCell r={r} />
-              <td className={TDR}>{fmtInt(r.clicks)}</td>
-              <td className={TDR}>{fmtUsd(r.cost)}</td>
-              <td className={TDR}>
-                <Change current={r.cost} prior={r.prior?.cost ?? null} invert comparable={comparable} />
-              </td>
-              {showConversions && <td className={TDR}>{fmtConv(r.conversions)}</td>}
-              {showConversions && <td className={TDR}>{fmtCostPerConv(r.cost, r.conversions)}</td>}
-            </tr>
-          ))}
-          {rows.length === 0 && (
-            <tr>
-              <td colSpan={showConversions ? 6 : 4} className="px-3 py-6 text-center text-muted-foreground">
-                No search terms in this date range.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-// Top N visible, the rest behind a native <details> (no client JS).
-function CollapsedTerms({ rows, showConversions, comparable }: TermTableProps) {
-  const top = rows.slice(0, TOP_N);
-  const rest = rows.slice(TOP_N);
-  return (
-    <>
-      <TermTable rows={top} showConversions={showConversions} comparable={comparable} />
-      {rest.length > 0 && (
-        <details className="group mt-3">
-          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
-            <span className="group-open:hidden">Show {rest.length} more</span>
-            <span className="hidden group-open:inline">Hide</span>
-          </summary>
-          <div className="mt-3">
-            <TermTable rows={rest} showConversions={showConversions} comparable={comparable} />
-          </div>
-        </details>
-      )}
-    </>
-  );
-}
 
 function ReconRow({
   label,
@@ -151,65 +69,122 @@ function ReconRow({
   );
 }
 
-// Search terms report for one client: what people actually typed, from the
-// stored ppc_search_terms_daily rows (Search campaigns, clicks > 0),
-// reconciled against Search campaign totals with two separate gap rows.
+// Search terms for one client. The review list on top is what people act
+// on: each term with its cost, whether it brought a lead (conversions split
+// by action, so a phone tap isn't a lead), whether a negative already
+// blocks it, and checkboxes to send terms to Google Ads as negatives.
+// Below it, the reconciliation of listed terms against Search campaign
+// totals with its two gap rows. ?channel=pmax shows Performance Max terms
+// (stored apart; they have no ad group, keyword or reconciliation).
 export default async function SearchTermsPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ from?: string; to?: string; compare?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; compare?: string; channel?: string }>;
 }) {
   const { id } = await params;
   const client = await getAdsDashboardClient(id);
   if (!client) notFound();
-  const w = resolveWindow(await searchParams, {
-    from: daysAgoIsoEastern(30),
-    to: yesterdayIsoEastern(),
-  });
-  const report = await getSearchTermsReport(id, { from: w.from, to: w.to }, w.prior);
+  const sp = await searchParams;
+  const channel: SearchTermChannel = sp.channel === "pmax" ? "pmax" : "search";
+  const through = yesterdayIsoEastern();
+  const w = resolveWindow(sp, { from: daysAgoIsoEastern(30), to: through });
+  const range = { from: w.from, to: w.to };
+  const [report, review] = await Promise.all([
+    getSearchTermsReport(id, range, w.prior),
+    getSearchTermsReview(id, range, w.prior, through, channel),
+  ]);
   const rec = report.reconciliation;
   const prior = report.priorReconciliation;
   const comparable = isFullySynced(report.coverage) && isFullySynced(report.priorCoverage);
-  const zeroConv = report.rows.filter((r) => r.conversions === 0);
-  const zeroConvCost = zeroConv.reduce((n, r) => n + r.cost, 0);
   const listedCost = rec.listedKeyworded.cost + rec.listedKeywordless.cost;
   const eyebrow = `Search campaigns · ${fmtDay(w.from)} – ${fmtDay(w.to)}`;
+  const s = review.summary;
+  const termSpend = s.review.cost + s.hold.cost + s.lead.cost + s.blocked.cost;
+  const channelHref = (c: SearchTermChannel) =>
+    `/ads/${client.id}/search-terms?from=${w.from}&to=${w.to}&compare=${w.mode}${c === "pmax" ? "&channel=pmax" : ""}`;
 
   return (
     <div className="space-y-6">
       <AdsDashboardHeader client={client} tab="search-terms" window={w} />
       <StoredDataBanners coverage={report.coverage} priorCoverage={report.priorCoverage} window={w} />
 
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-muted-foreground">Campaign type</span>
+        {(
+          [
+            { key: "search", label: "Search" },
+            { key: "pmax", label: "Performance Max" },
+          ] as const
+        ).map((c) => (
+          <Link
+            key={c.key}
+            href={channelHref(c.key)}
+            aria-current={channel === c.key ? "true" : undefined}
+            className={
+              channel === c.key
+                ? "rounded-full border border-brand bg-brand/10 px-2.5 py-1 font-medium text-foreground"
+                : "rounded-full border border-border bg-background px-2.5 py-1 text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+            }
+          >
+            {c.label}
+          </Link>
+        ))}
+      </div>
+
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatTile
-          label="Search spend"
-          value={fmtUsd(rec.campaign.cost)}
-          sublabel={<Change current={rec.campaign.cost} prior={prior.campaign.cost} invert comparable={comparable} />}
-          icon={<CircleDollarSign className="h-4 w-4" />}
+          label="To review"
+          value={fmtUsd(s.review.cost)}
+          sublabel={`${fmtInt(s.review.terms)} terms with no lead`}
+          icon={<Ban className="h-4 w-4" />}
           tone="brand"
         />
         <StatTile
-          label="Clicks"
-          value={fmtInt(rec.campaign.clicks)}
-          sublabel={<Change current={rec.campaign.clicks} prior={prior.campaign.clicks} comparable={comparable} />}
-          icon={<MousePointerClick className="h-4 w-4" />}
+          label="Already blocked"
+          value={fmtUsd(s.blocked.cost)}
+          sublabel={`${fmtInt(s.blocked.terms)} terms — a negative stops them now`}
+          icon={<ShieldCheck className="h-4 w-4" />}
         />
         <StatTile
-          label="Conversions"
-          value={fmtConv(rec.campaign.conversions)}
-          sublabel={<Change current={rec.campaign.conversions} prior={prior.campaign.conversions} comparable={comparable} />}
+          label="Leads from listed terms"
+          value={fmtConv(review.leads)}
+          sublabel={review.costPerLead !== null ? `${fmtUsd(review.costPerLead)} per lead · phone taps not counted` : "phone taps not counted"}
           icon={<Target className="h-4 w-4" />}
         />
-        <StatTile
-          label="Spend with a visible term"
-          value={rec.campaign.cost > 0 ? `${((listedCost / rec.campaign.cost) * 100).toFixed(0)}%` : "—"}
-          sublabel={`${fmtUsd(listedCost)} of ${fmtUsd(rec.campaign.cost)}`}
-          icon={<EyeOff className="h-4 w-4" />}
-        />
+        {channel === "search" ? (
+          <StatTile
+            label="Spend with a visible term"
+            value={rec.campaign.cost > 0 ? `${((listedCost / rec.campaign.cost) * 100).toFixed(0)}%` : "—"}
+            sublabel={`${fmtUsd(listedCost)} of ${fmtUsd(rec.campaign.cost)}`}
+            icon={<EyeOff className="h-4 w-4" />}
+          />
+        ) : (
+          <StatTile
+            label="Spend on listed terms"
+            value={fmtUsd(termSpend)}
+            sublabel="Terms with a click; Google lists only part of Performance Max"
+            icon={<CircleDollarSign className="h-4 w-4" />}
+          />
+        )}
       </div>
 
+      <SearchTermsReview
+        key={`${channel}:${w.from}:${w.to}`}
+        clientId={client.id}
+        channel={channel}
+        terms={review.terms}
+        summary={review.summary}
+        words={review.words}
+        keywords={review.keywords}
+        campaigns={review.campaigns}
+        comparable={comparable}
+        negativesKnown={review.negativesKnown}
+        fileStem={`search-terms-${w.from}-to-${w.to}`}
+      />
+
+      {channel === "search" && (
       <SectionCard icon={<Scale className="h-4 w-4" />} title="Where the Search spend went" eyebrow={eyebrow}>
         <div className="overflow-x-auto rounded-md border">
           <table className="w-full text-sm">
@@ -264,24 +239,7 @@ export default async function SearchTermsPage({
           stored, so impressions are not reconciled here.
         </p>
       </SectionCard>
-
-      <SectionCard icon={<Search className="h-4 w-4" />} title="Top search terms by cost" eyebrow={eyebrow}>
-        <CollapsedTerms comparable={comparable} rows={report.rows} showConversions />
-      </SectionCard>
-
-      <SectionCard
-        icon={<Ban className="h-4 w-4" />}
-        title="Zero-conversion terms"
-        eyebrow={`Negative-keyword candidates · ${zeroConv.length} terms · ${fmtUsd(zeroConvCost)}`}
-      >
-        <p className="mb-3 text-xs text-muted-foreground">
-          Terms that cost money and recorded no conversion in this window, most expensive first.
-          Conversions are credited back to the click date and can arrive weeks later, and one or two
-          clicks prove little — treat these as candidates to review, not a list to block. Whether a
-          “conversion” is a real lead depends on the Conversion audit tab.
-        </p>
-        <CollapsedTerms comparable={comparable} rows={zeroConv} showConversions={false} />
-      </SectionCard>
+      )}
     </div>
   );
 }

@@ -254,7 +254,7 @@ describe("triage", () => {
 
   it("flags wasted spend only against the portfolio and above a dollar floor", () => {
     expect(t({ wasted: { dollars: 1200, terms: 6, share: 0.35 } }).primary?.text).toBe(
-      "$1,200 (35% of Search spend) went to 6 search terms that each cost more than a conversion and produced none, last 30 days.",
+      "$1,200 (35% of Search spend) went to 6 search terms that each cost more than a conversion and brought no lead, last 30 days.",
     );
     expect(t({ wasted: { dollars: 400, terms: 1, share: 0.9 } }).tier).toBe("ok");
     expect(t({ wasted: { dollars: 1200, terms: 6, share: 0.2 } }).tier).toBe("ok");

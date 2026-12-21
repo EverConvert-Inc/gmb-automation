@@ -1,11 +1,12 @@
 import { and, asc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "./db/client";
-import { ppcAdsDaily, ppcCampaigns, ppcClients, ppcSearchCampaignsDaily, ppcSearchTermsDaily } from "./db/schema";
+import { ppcAdsDaily, ppcCampaigns, ppcClients, ppcSearchCampaignsDaily } from "./db/schema";
 import { addDays } from "./ads-account-health";
 import { BRIEF, buildBrief, orderBriefs, type AccountBrief, type BriefCandidate } from "./ads-morning-brief";
 import { getAccountHealthOverview } from "./queries-ads-health";
 import { getCallQualityByClientReport } from "./queries-call-quality";
 import { getOpportunitiesByClient } from "./queries-callrail-opportunities";
+import { noLeadSearchTerms } from "./queries-search-term-waste";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 import { enumLabel } from "./google-ads-format";
 
@@ -69,25 +70,9 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       .innerJoin(ppcCampaigns, eq(ppcAdsDaily.campaignId, ppcCampaigns.id))
       .where(and(gte(ppcAdsDaily.date, from7), lte(ppcAdsDaily.date, through)))
       .groupBy(ppcAdsDaily.ppcClientId, ppcCampaigns.id, ppcCampaigns.name, ppcCampaigns.advertisingChannelType),
-    db
-      .select({
-        clientId: ppcSearchTermsDaily.ppcClientId,
-        term: ppcSearchTermsDaily.searchTerm,
-        campaignName: ppcSearchTermsDaily.campaignName,
-        cost: sql<string>`sum(${ppcSearchTermsDaily.costMicros})`,
-        costYesterday: sql<string>`sum(case when ${ppcSearchTermsDaily.date} = ${through} then ${ppcSearchTermsDaily.costMicros} else 0 end)`,
-        clicks: sql<string>`sum(${ppcSearchTermsDaily.clicks})`,
-        conversions: sql<string>`sum(${ppcSearchTermsDaily.conversions})`,
-      })
-      .from(ppcSearchTermsDaily)
-      .where(and(gte(ppcSearchTermsDaily.date, from7), lte(ppcSearchTermsDaily.date, through)))
-      .groupBy(ppcSearchTermsDaily.ppcClientId, ppcSearchTermsDaily.searchTerm, ppcSearchTermsDaily.campaignName)
-      .having(
-        and(
-          sql`sum(${ppcSearchTermsDaily.conversions}) = 0`,
-          sql`sum(${ppcSearchTermsDaily.costMicros}) >= ${TERM_FLOOR_MICROS}`,
-        ),
-      ),
+    // Terms with no lead this week and open spend over the floor (blocked
+    // terms and phone-tap "conversions" are handled in the shared query).
+    noLeadSearchTerms(from7, through).then((rows) => rows.filter((r) => r.costMicros >= TERM_FLOOR_MICROS)),
     // Coverage markers: one per synced date per client.
     db
       .select({ clientId: ppcSearchCampaignsDaily.ppcClientId, days: sql<string>`count(distinct ${ppcSearchCampaignsDaily.date})` })
@@ -128,9 +113,9 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       kind: "search term",
       name: t.term,
       context: t.campaignName,
-      cost: dollars(t.cost),
-      costYesterday: dollars(t.costYesterday),
-      clicks: n(t.clicks),
+      cost: dollars(t.costMicros),
+      costYesterday: dollars(t.costYesterdayMicros),
+      clicks: t.clicks,
       conversions: 0,
     });
   }

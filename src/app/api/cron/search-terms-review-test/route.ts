@@ -1,0 +1,95 @@
+import { NextResponse } from "next/server";
+import { and, eq, ilike, isNotNull, sql } from "drizzle-orm";
+import { db } from "@/lib/db/client";
+import { ppcClients } from "@/lib/db/schema";
+import { getSearchTermsReview } from "@/lib/queries-ads-dashboard";
+import { negativeDestinations } from "@/lib/google-ads-negatives";
+import { noLeadSearchTerms } from "@/lib/queries-search-term-waste";
+import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+// TEMPORARY DIAGNOSTIC — delete once the search-terms review has been seen
+// right on live data. CRON_SECRET-gated, not in vercel.json. READ-ONLY: it
+// runs the page's own queries and returns what the page would show, plus
+// the list-access dry run the send panel uses (validateOnly — Google applies
+// nothing). It cannot add a negative keyword; there is no create path here.
+//
+// GET /api/cron/search-terms-review-test?client=<name contains>[&channel=pmax]
+function authorized(req: Request): boolean {
+  const expected = process.env.CRON_SECRET;
+  return !!expected && req.headers.get("authorization") === `Bearer ${expected}`;
+}
+
+export async function GET(req: Request) {
+  if (!authorized(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const params = new URL(req.url).searchParams;
+  const through = yesterdayIsoEastern();
+  const from = daysAgoIsoEastern(30);
+  const tables = await db.execute(sql`
+    select c.name,
+      (select count(*)::int from ppc_negative_keywords n where n.ppc_client_id = c.id) negatives,
+      (select count(*)::int from ppc_negative_lists l where l.ppc_client_id = c.id) lists,
+      (select count(*)::int from ppc_search_term_conversions_daily x where x.ppc_client_id = c.id and x.ad_group_id <> '') search_conv_rows,
+      (select count(*)::int from ppc_search_term_conversions_daily x where x.ppc_client_id = c.id and x.ad_group_id = '') pmax_conv_rows,
+      (select count(*)::int from ppc_pmax_search_terms_daily p where p.ppc_client_id = c.id) pmax_rows,
+      (select count(*)::int from ppc_search_terms_daily t where t.ppc_client_id = c.id and t.status <> '') rows_with_status,
+      (select count(*)::int from ppc_search_terms_daily t where t.ppc_client_id = c.id and t.blocked_by <> '') rows_blocked,
+      (select j.status || coalesce(' | ' || j.error_message, '') from ppc_sync_jobs j
+        where j.ppc_client_id = c.id and j.kind = 'google_ads_search_terms' order by j.created_at desc limit 1) last_job
+    from ppc_clients c where c.is_active and c.google_ads_customer_id is not null order by c.name`);
+  const name = params.get("client")?.trim();
+  if (!name) return NextResponse.json({ from, through, tables });
+
+  const matches = await db
+    .select({ id: ppcClients.id, name: ppcClients.name })
+    .from(ppcClients)
+    .where(and(ilike(ppcClients.name, `%${name}%`), isNotNull(ppcClients.googleAdsCustomerId), eq(ppcClients.isActive, true)));
+  if (matches.length !== 1) return NextResponse.json({ error: "client must match exactly one linked, active PPC client", matches });
+  const client = matches[0];
+  const channel = params.get("channel") === "pmax" ? "pmax" : "search";
+  const review = await getSearchTermsReview(client.id, { from, to: through }, { from: daysAgoIsoEastern(60), to: daysAgoIsoEastern(31) }, through, channel);
+  const brief = (t: (typeof review.terms)[number]) => ({
+    term: t.searchTerm,
+    clicks: t.clicks,
+    cost: Math.round(t.cost * 100) / 100,
+    leads: t.leads,
+    taps: t.taps,
+    signed: t.signed,
+    qualified: t.qualified,
+    unsplit: t.unsplit,
+    state: t.state,
+    intent: t.intent,
+    reason: t.reason,
+    blockedBy: [...new Set(t.places.map((p) => p.blockedBy).filter(Boolean))],
+  });
+  const pick = (v: string) => review.terms.filter((t) => t.verdict === v).slice(0, 12).map(brief);
+  const waste = (await noLeadSearchTerms(from, through)).filter((r) => r.clientId === client.id);
+  let destinations: unknown;
+  try {
+    destinations = await negativeDestinations(client.id);
+  } catch (e) {
+    destinations = { error: e instanceof Error ? e.message : String(e) };
+  }
+  return NextResponse.json({
+    client: client.name,
+    channel,
+    from,
+    through,
+    summary: review.summary,
+    leads: review.leads,
+    costPerLead: review.costPerLead,
+    negativesKnown: review.negativesKnown,
+    campaigns: review.campaigns,
+    review: pick("review"),
+    hold: pick("hold"),
+    lead: pick("lead"),
+    blocked: pick("blocked"),
+    words: review.words.slice(0, 15),
+    keywords: review.keywords.slice(0, 8),
+    noLeadQuery: { terms: waste.length, cost: Math.round(waste.reduce((n, r) => n + r.costMicros, 0) / 1e4) / 100 },
+    destinations,
+    tables,
+  });
+}

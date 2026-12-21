@@ -24,7 +24,7 @@ comes from asking the user to run a SQL query and paste the result back.
 | `/clients`, `/clients/[slug]`, `/clients/[slug]/locations/[locationId]` | GBP/geo-grid product: client roster, per-client dashboard (reviews, rankings, heat map, scans), per-location detail |
 | `/rankings` | Cross-client organic SERP rankings overview |
 | `/ppc`, `/ppc/clients/*` | Google Ads + CallRail PPC reporting |
-| `/ads`, `/ads/[id]/{conversions,search-terms,keywords}` | Ads Dashboard: all-clients account-health overview, then per-PPC-client conversion-action audit, search terms and keyword reports (Search campaigns only) |
+| `/ads`, `/ads/[id]/{conversions,search-terms,keywords,new-campaigns}` | Ads Dashboard: all-clients account-health overview, then per-PPC-client conversion-action audit, search-terms review (with send-to-negatives), keyword report and campaign builder |
 | `/lsa`, `/lsa/clients/*` | Local Services Ads reporting (same shape as PPC) |
 | `/call-quality` | Cross-channel (PPC+LSA+GMB+PMax) call-quality view — read-only, no sync of its own |
 | `/reddit`, `/reddit/accounts` | Reddit Ads daily spend report — standalone, never merged into PPC/LSA |
@@ -269,7 +269,7 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   throwaway diagnostic): questions with answers computed from the same data, graded for
   the right accounts, order and figures. Run it after changing the prompt
   (`ads-assistant-prompt.ts`), the model or the data snapshot.
-- **Campaign builder** (`/ads/[id]/new-campaigns`, the only place the app creates anything in Google Ads):
+- **Campaign builder** (`/ads/[id]/new-campaigns`; with sending negatives, one of the two places the app writes to Google Ads):
   upload a Google Ads Editor file → `ads-build-csv.ts` reads it strictly (a column it doesn't
   handle that has values is an error, never dropped) → `google-ads-build.ts` resolves
   locations/languages live, refuses names already in the account, and Google dry-runs the exact
@@ -282,6 +282,26 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   auto-created text/final URL expansion sent off. Editor's "Broad match keywords" is gone from the
   API (`keywordMatchType` rejected) — "On" is refused. Every operation, dry runs included, counts
   toward the API's daily quota, so Create doesn't dry-run a second time. Search only.
+- **Search-terms review** (`/ads/[id]/search-terms`, rules in `src/lib/ads-search-term-review.ts`): the same
+  sync also stores each term's conversions **per conversion action**
+  (`ppc_search_term_conversions_daily`; Google rejects clicks/cost beside `segments.conversion_action`, so
+  it is its own pull), every negative keyword the account has (`ppc_negative_keywords` /
+  `ppc_negative_lists` — campaign, ad group and shared lists, current state, replaced each run) and
+  Performance Max terms (`ppc_pmax_search_terms_daily`, kept apart from the Search-only tables; their
+  conversion rows share the conversions table with an empty `ad_group_id`). A **lead** is a counted
+  conversion in the call/form/signed/qualified buckets (`bucketFor`) or a Signed/Qualified upload even
+  when uncounted — never a phone tap. **Blocked** is `blocked_by` (stamped on every stored term by
+  `recomputeBlocked` from the stored negatives, using Google's negative match rules in
+  `ads-negative-match.ts` — no close variants) or Google's own `status` EXCLUDED. The /ads overview's
+  wasted spend and the brief's negative suggestions read the same definition
+  (`queries-search-term-waste.ts`). Conversions synced before the split existed count as leads, never as
+  waste.
+- **Sending negatives** (`/api/ads/[id]/negatives`, `google-ads-negatives.ts`): the only other place the
+  app writes to Google Ads. Add-only (`assertCreateOnly` + `assertNegativesOnly`), live duplicate check
+  (Google accepts duplicate negatives silently), Google dry run first, Create only sends the
+  fingerprinted request, `partialFailure` on, every batch logged in `ppc_negative_keyword_sends`. Shared
+  lists owned by a manager account are refused by Google from the client account (checked live) — the
+  panel finds out with a `validateOnly` probe and never offers them.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change

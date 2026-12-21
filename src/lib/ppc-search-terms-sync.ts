@@ -5,7 +5,9 @@ import {
   oauthCredentials,
   ppcClients,
   ppcKeywordsDaily,
+  ppcPmaxSearchTermsDaily,
   ppcSearchCampaignsDaily,
+  ppcSearchTermConversionsDaily,
   ppcSearchTermsDaily,
   ppcSyncJobs,
 } from "./db/schema";
@@ -19,6 +21,14 @@ import {
   type SearchCampaignDailyRow,
   type SearchTermDailyRow,
 } from "./google-ads";
+import { restAccessToken } from "./google-ads-rest";
+import {
+  pullAccountNegatives,
+  pullPmaxSearchTerms,
+  pullSearchTermConversions,
+  type AccountNegatives,
+} from "./google-ads-search-terms";
+import { recomputeBlocked, replaceNegatives } from "./ppc-negatives-store";
 
 // Keyword + search-term + Search-campaign-total sync for the Ads Dashboard. Separate from
 // ppc-sync.ts's campaign-level sync on purpose: its own job kind, its own
@@ -30,6 +40,16 @@ import {
 // the cron therefore re-pulls a trailing 30 days — and replacing the window
 // also clears any row Google no longer reports, which an upsert would leave
 // behind as stale spend.
+//
+// The same run also pulls each term's conversions split by conversion
+// action (so a phone tap can be told from a lead), the account's negative
+// keywords (so a term that is already blocked is known as blocked) and
+// Performance Max search terms. The conversion split belongs to the same
+// window and is required like the three pulls above. Negatives and
+// Performance Max terms are a different kind of data — current state, and a
+// separate campaign type — so if one of those reads fails, the rest of the
+// sync still lands, what was stored for it is left as it was, and the job
+// records a warning instead of failing.
 
 export const SEARCH_TERMS_TRAILING_DAYS = 30;
 const JOB_KIND = "google_ads_search_terms";
@@ -153,7 +173,7 @@ function chunk<T>(items: T[], size: number): T[][] {
 export async function syncSearchTermsForClient(
   ppcClientId: string,
   opts: SyncOpts,
-): Promise<{ jobId: string; keywordRows: number; searchTermRows: number; campaignRows: number }> {
+): Promise<{ jobId: string; keywordRows: number; searchTermRows: number; campaignRows: number; warnings: string[] }> {
   const [job] = await db
     .insert(ppcSyncJobs)
     .values({
@@ -183,11 +203,29 @@ export async function syncSearchTermsForClient(
     // Every pull must succeed before anything is deleted: the three tables
     // are subtracted from each other (the two gap rows), so they always
     // have to describe the same window as of the same run.
-    const [keywordRaw, searchTermRaw, campaignRaw] = await Promise.all([
+    const rest = {
+      token: await restAccessToken(refreshToken),
+      customerId: client.googleAdsCustomerId,
+      loginCustomerId: client.googleAdsLoginCustomerId,
+    };
+    const optional = async <T>(what: string, pull: Promise<T>): Promise<{ value: T | null; warning: string | null }> => {
+      try {
+        return { value: await pull, warning: null };
+      } catch (err) {
+        const warning = `${what} not refreshed: ${stringifyError(err)}`;
+        console.warn(`[ppc-search-terms-sync] ${client.name}: ${warning}`);
+        return { value: null, warning };
+      }
+    };
+    const [keywordRaw, searchTermRaw, campaignRaw, conversionRaw, negativesPull, pmaxPull] = await Promise.all([
       pullKeywordDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
       pullSearchTermDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
       pullSearchCampaignDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
+      pullSearchTermConversions(rest, opts.fromDate, opts.toDate),
+      optional<AccountNegatives>("Negative keywords", pullAccountNegatives(rest)),
+      optional<Awaited<ReturnType<typeof pullPmaxSearchTerms>>>("Performance Max search terms", pullPmaxSearchTerms(rest, opts.fromDate, opts.toDate)),
     ]);
+    const warnings = [negativesPull.warning, pmaxPull.warning].filter((w): w is string => w !== null);
     // Search campaigns only, all three: the campaign pull is filtered to
     // SEARCH, but keyword_view also carries Display keywords and
     // search_term_view can carry Shopping terms. Left in, they'd make the
@@ -198,6 +236,8 @@ export async function syncSearchTermsForClient(
     const keywordRows = mergeKeywordRows(keywordRaw.filter((r) => searchCampaignIds.has(r.campaignId)));
     const searchTermRows = mergeSearchTermRows(searchTermRaw.filter((r) => searchCampaignIds.has(r.campaignId)));
     const campaignRows = mergeCampaignRows(campaignRaw);
+    const conversionRows = conversionRaw.filter((r) => searchCampaignIds.has(r.campaignId));
+    const pmax = pmaxPull.value;
 
     await db.transaction(async (tx) => {
       // One run per client at a time (cron vs a "Sync" click, or two people
@@ -258,6 +298,7 @@ export async function syncSearchTermsForClient(
             keywordText: r.keywordText,
             keywordMatchType: r.keywordMatchType,
             searchTermMatchType: r.searchTermMatchType,
+            status: r.status,
             clicks: r.clicks,
             impressions: r.impressions,
             costMicros: r.costMicros,
@@ -265,6 +306,67 @@ export async function syncSearchTermsForClient(
             conversionsValue: r.conversionsValue.toFixed(2),
           })),
         );
+      }
+
+      await tx
+        .delete(ppcSearchTermConversionsDaily)
+        .where(
+          and(
+            eq(ppcSearchTermConversionsDaily.ppcClientId, ppcClientId),
+            gte(ppcSearchTermConversionsDaily.date, opts.fromDate),
+            lte(ppcSearchTermConversionsDaily.date, opts.toDate),
+            // Performance Max rows (empty ad group) are only replaced when
+            // that pull succeeded.
+            pmax ? undefined : sql`${ppcSearchTermConversionsDaily.adGroupId} <> ''`,
+          ),
+        );
+      for (const batch of chunk([...conversionRows, ...(pmax?.conversions ?? [])], INSERT_BATCH)) {
+        await tx.insert(ppcSearchTermConversionsDaily).values(
+          batch.map((r) => ({
+            ppcClientId,
+            date: r.date,
+            googleAdsCampaignId: r.campaignId,
+            adGroupId: r.adGroupId,
+            searchTerm: r.searchTerm,
+            searchTermHash: hashSearchTerm(r.searchTerm),
+            conversionActionId: r.conversionActionId,
+            actionName: r.actionName,
+            actionType: r.actionType,
+            actionCategory: r.actionCategory,
+            actionOrigin: r.actionOrigin,
+            bucket: r.bucket,
+            conversions: r.conversions.toFixed(2),
+            allConversions: r.allConversions.toFixed(2),
+          })),
+        );
+      }
+
+      if (pmax) {
+        await tx
+          .delete(ppcPmaxSearchTermsDaily)
+          .where(
+            and(
+              eq(ppcPmaxSearchTermsDaily.ppcClientId, ppcClientId),
+              gte(ppcPmaxSearchTermsDaily.date, opts.fromDate),
+              lte(ppcPmaxSearchTermsDaily.date, opts.toDate),
+            ),
+          );
+        for (const batch of chunk(pmax.terms, INSERT_BATCH)) {
+          await tx.insert(ppcPmaxSearchTermsDaily).values(
+            batch.map((r) => ({
+              ppcClientId,
+              date: r.date,
+              googleAdsCampaignId: r.campaignId,
+              campaignName: r.campaignName,
+              searchTerm: r.searchTerm,
+              searchTermHash: hashSearchTerm(r.searchTerm),
+              clicks: r.clicks,
+              impressions: r.impressions,
+              costMicros: r.costMicros,
+              conversions: r.conversions.toFixed(2),
+            })),
+          );
+        }
       }
 
       await tx
@@ -295,17 +397,23 @@ export async function syncSearchTermsForClient(
           })),
         );
       }
+
+      // Last: the account's negatives as they are now, then every stored
+      // term (these new rows and the older ones) re-stamped against them.
+      if (negativesPull.value) await replaceNegatives(tx, ppcClientId, negativesPull.value);
+      await recomputeBlocked(tx, ppcClientId);
     });
 
     await db
       .update(ppcSyncJobs)
-      .set({ status: "completed", completedAt: new Date(), errorMessage: null })
+      .set({ status: "completed", completedAt: new Date(), errorMessage: warnings.length > 0 ? warnings.join(" | ").slice(0, 2000) : null })
       .where(eq(ppcSyncJobs.id, jobId));
     return {
       jobId,
       keywordRows: keywordRows.length,
       searchTermRows: searchTermRows.length,
       campaignRows: campaignRows.length,
+      warnings,
     };
   } catch (err) {
     const msg = stringifyError(err);

@@ -1,5 +1,5 @@
 {
-  "id": "5c0b0ec9-843a-4cac-8649-f4d9b41f0258",
+  "id": "43d78e66-992f-422b-a4c8-e4ed9a0f39f7",
   "prevId": "ce25a9b6-e84f-42b1-9506-2f7a20db3ca8",
   "version": "7",
   "dialect": "postgresql",
@@ -5723,6 +5723,7 @@
           "columns": [
             "ppc_client_id",
             "date",
+            "google_ads_campaign_id",
             "ad_group_id",
             "search_term_hash",
             "conversion_action_id"

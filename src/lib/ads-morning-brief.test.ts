@@ -76,7 +76,7 @@ describe("negatives and campaigns (tracking OK)", () => {
   it("suggests terms as negatives and lists campaigns for review, never pause", () => {
     const b = buildBrief(base({ candidates: [term("free lawyer near me", 412), term("ok", 500, 1), campaign("Greenville Map", 400)] }));
     expect(kinds(b)).toEqual(["negative", "campaign"]);
-    expect(b.items[0].text).toBe("“free lawyer near me” (Kennesaw Map 1123) — $412 this week, 9 clicks, no conversions; your cost per lead is $180.");
+    expect(b.items[0].text).toBe("“free lawyer near me” (Kennesaw Map 1123) — $412 this week, 9 clicks, no lead; your cost per lead is $180.");
     expect(b.items.some((x) => /pause/i.test(x.text))).toBe(false);
   });
   it("no negatives when the week's terms aren't fully synced", () => {

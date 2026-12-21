@@ -6,7 +6,6 @@ import {
   ppcCallrailDaily,
   ppcClients,
   ppcSearchCampaignsDaily,
-  ppcSearchTermsDaily,
   ppcSyncJobs,
 } from "./db/schema";
 import {
@@ -26,6 +25,7 @@ import {
   type Triage,
   type TriageInputs,
 } from "./ads-account-health";
+import { noLeadSearchTerms } from "./queries-search-term-waste";
 import { SYNC_COVERAGE_CAMPAIGN_ID } from "./ppc-search-terms-sync";
 
 // Read side of the /ads account-health overview: one row per active,
@@ -145,16 +145,9 @@ export async function getAccountHealthOverview(through: string): Promise<Account
       .from(ppcSearchCampaignsDaily)
       .where(and(gte(ppcSearchCampaignsDaily.date, wastedFrom), lte(ppcSearchCampaignsDaily.date, through)))
       .groupBy(ppcSearchCampaignsDaily.ppcClientId),
-    // Search terms with spend and no conversion across the whole window.
-    db
-      .select({
-        ppcClientId: ppcSearchTermsDaily.ppcClientId,
-        costMicros: sql<string>`sum(${ppcSearchTermsDaily.costMicros})`,
-      })
-      .from(ppcSearchTermsDaily)
-      .where(and(gte(ppcSearchTermsDaily.date, wastedFrom), lte(ppcSearchTermsDaily.date, through)))
-      .groupBy(ppcSearchTermsDaily.ppcClientId, ppcSearchTermsDaily.searchTerm)
-      .having(sql`sum(${ppcSearchTermsDaily.conversions}) = 0 and sum(${ppcSearchTermsDaily.costMicros}) > 0`),
+    // Search terms with spend and no lead across the whole window, not
+    // counting spend a negative keyword already blocks.
+    noLeadSearchTerms(wastedFrom, through).then((rows) => rows.map((r) => ({ ppcClientId: r.clientId, costMicros: r.costMicros }))),
     db
       .selectDistinctOn([ppcSyncJobs.ppcClientId], {
         ppcClientId: ppcSyncJobs.ppcClientId,
@@ -242,7 +235,9 @@ export async function getAccountHealthOverview(through: string): Promise<Account
     }
 
     // Wasted Search spend: terms that individually cost at least the
-    // account's own cost per conversion in the window and produced none. A
+    // account's own cost per conversion in the window and brought no lead
+    // (phone taps don't count as one; spend on a term a negative already
+    // blocks isn't counted — see queries-search-term-waste.ts). A
     // term with a couple of clicks and no conversion is ordinary; one that
     // has outspent a whole conversion without one is not.
     const sr = searchBy.get(c.id);

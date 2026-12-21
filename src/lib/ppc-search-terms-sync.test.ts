@@ -25,6 +25,7 @@ const term = (over: Partial<SearchTermDailyRow> = {}): SearchTermDailyRow => ({
   keywordText: "accident lawyer",
   keywordMatchType: "PHRASE",
   searchTermMatchType: "PHRASE",
+  status: "NONE",
   clicks: 1,
   impressions: 5,
   costMicros: 2_000_000n,

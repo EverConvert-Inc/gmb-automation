@@ -794,6 +794,10 @@ export const ppcSearchCampaignsDaily = pgTable(
 // time (calls | forms | signed | qualified | taps | other) so SQL readers
 // can tell a lead from a phone tap; type/category/origin/name are kept so
 // it can be recomputed.
+//
+// Performance Max terms' conversions (campaign_search_term_view) are stored
+// here too, with an EMPTY ad_group_id — PMax has no ad groups. Every reader
+// picks one side: ad_group_id <> '' for Search, = '' for Performance Max.
 export const ppcSearchTermConversionsDaily = pgTable(
   "ppc_search_term_conversions_daily",
   {
@@ -826,6 +830,7 @@ export const ppcSearchTermConversionsDaily = pgTable(
     uniq: unique("ppc_search_term_conversions_daily_unique").on(
       t.ppcClientId,
       t.date,
+      t.googleAdsCampaignId,
       t.adGroupId,
       t.searchTermHash,
       t.conversionActionId,

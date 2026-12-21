@@ -403,7 +403,7 @@ function wastedIssue(i: TriageInputs, portfolio: Portfolio): Issue | null {
     tier: "watch",
     dollars: w.dollars,
     short: `${w.terms} search term${w.terms === 1 ? "" : "s"} past a conversion's cost, none converted`,
-    text: `${usd0(w.dollars)} (${pct0(w.share)} of Search spend) went to ${w.terms === 1 ? "1 search term that cost" : `${w.terms} search terms that each cost`} more than a conversion and produced none, last ${TRIAGE.wastedWindowDays} days.`,
+    text: `${usd0(w.dollars)} (${pct0(w.share)} of Search spend) went to ${w.terms === 1 ? "1 search term that cost" : `${w.terms} search terms that each cost`} more than a conversion and brought no lead, last ${TRIAGE.wastedWindowDays} days.`,
   };
 }
 

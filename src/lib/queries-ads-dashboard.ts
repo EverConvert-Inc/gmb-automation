@@ -7,6 +7,10 @@ import {
   ppcKeywordsDaily,
   ppcSearchCampaignsDaily,
   ppcSearchTermsDaily,
+  ppcNegativeKeywords,
+  ppcNegativeLists,
+  ppcPmaxSearchTermsDaily,
+  ppcSearchTermConversionsDaily,
 } from "./db/schema";
 import { decryptString } from "./crypto";
 import { campaignChannel, getCustomer, localServicesPmaxCampaignIdsOrEmpty } from "./google-ads";
@@ -17,6 +21,18 @@ import { daysInMonthOf, pacingRow, type PacingRow, type PacingStatus } from "./q
 import type { PacingRead } from "./ads-account-health";
 import { effectiveBidding, type AdGroupHealth } from "./ads-standards";
 import { statusRank } from "./google-ads-format";
+import {
+  buildReviewTerms,
+  keywordRollup,
+  summarize,
+  wordRollup,
+  type KeywordRollupRow,
+  type ReviewSummary,
+  type ReviewTerm,
+  type TermConversionRow,
+  type TermPlaceRow,
+  type WordRow,
+} from "./ads-search-term-review";
 import { resolveChannels, type CampaignChannels } from "./ads-channel-priority";
 import { readAccountChannelSettings } from "./google-ads-channel-priority";
 
@@ -293,6 +309,169 @@ export async function getSearchTermsReport(
     priorReconciliation: reconcile(priorRows, priorCampaign, priorKeyword),
     coverage,
     priorCoverage,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Search-term review (the list people act on)
+// ---------------------------------------------------------------------------
+
+export type SearchTermsReview = {
+  terms: ReviewTerm[];
+  summary: ReviewSummary;
+  words: WordRow[];
+  keywords: KeywordRollupRow[];
+  // Search spend / leads in the window; null when no lead was recorded.
+  costPerLead: number | null;
+  leads: number;
+  campaigns: Array<{ id: string; name: string; cost: number }>;
+  // True when the account's negatives have been stored at least once, so
+  // "blocked" covers shared lists too and not just Google's own status.
+  negativesKnown: boolean;
+};
+
+export type SearchTermChannel = "search" | "pmax";
+
+async function reviewRows(clientId: string, r: Range, channel: SearchTermChannel): Promise<TermPlaceRow[]> {
+  if (channel === "pmax") {
+    const t = ppcPmaxSearchTermsDaily;
+    const rows = await db
+      .select({
+        searchTerm: t.searchTerm,
+        campaignId: t.googleAdsCampaignId,
+        campaignName: sql<string>`max(${t.campaignName})`,
+        blockedBy: sql<string>`max(${t.blockedBy})`,
+        clicks: sql<string>`sum(${t.clicks})`,
+        impressions: sql<string>`sum(${t.impressions})`,
+        costMicros: sql<string>`sum(${t.costMicros})`,
+        conversions: sql<string>`sum(${t.conversions})`,
+        lastDate: sql<string>`max(${t.date})::text`,
+      })
+      .from(t)
+      .where(and(eq(t.ppcClientId, clientId), gte(t.date, r.from), lte(t.date, r.to)))
+      .groupBy(t.searchTerm, t.googleAdsCampaignId);
+    return rows.map((x) => ({
+      searchTerm: x.searchTerm,
+      campaignId: x.campaignId,
+      campaignName: x.campaignName,
+      adGroupId: "",
+      adGroupName: "",
+      keywordText: "",
+      keywordMatchType: "",
+      searchTermMatchType: "",
+      status: "",
+      blockedBy: x.blockedBy,
+      clicks: Number(x.clicks ?? 0),
+      impressions: Number(x.impressions ?? 0),
+      cost: Number(x.costMicros ?? 0) / 1_000_000,
+      conversions: Number(x.conversions ?? 0),
+      lastDate: x.lastDate,
+    }));
+  }
+  const t = ppcSearchTermsDaily;
+  const rows = await db
+    .select({
+      searchTerm: t.searchTerm,
+      campaignId: t.googleAdsCampaignId,
+      campaignName: sql<string>`max(${t.campaignName})`,
+      adGroupId: t.adGroupId,
+      adGroupName: sql<string>`max(${t.adGroupName})`,
+      keywordText: t.keywordText,
+      keywordMatchType: t.keywordMatchType,
+      searchTermMatchType: t.searchTermMatchType,
+      // Status is the term's state in the ad group as of each row's sync;
+      // the newest row carries the current one.
+      status: sql<string>`(array_agg(${t.status} order by ${t.date} desc))[1]`,
+      blockedBy: sql<string>`max(${t.blockedBy})`,
+      clicks: sql<string>`sum(${t.clicks})`,
+      impressions: sql<string>`sum(${t.impressions})`,
+      costMicros: sql<string>`sum(${t.costMicros})`,
+      conversions: sql<string>`sum(${t.conversions})`,
+      lastDate: sql<string>`max(${t.date})::text`,
+    })
+    .from(t)
+    .where(and(eq(t.ppcClientId, clientId), gte(t.date, r.from), lte(t.date, r.to)))
+    .groupBy(t.searchTerm, t.googleAdsCampaignId, t.adGroupId, t.keywordText, t.keywordMatchType, t.searchTermMatchType);
+  return rows.map((x) => ({
+    ...x,
+    clicks: Number(x.clicks ?? 0),
+    impressions: Number(x.impressions ?? 0),
+    cost: Number(x.costMicros ?? 0) / 1_000_000,
+    conversions: Number(x.conversions ?? 0),
+  }));
+}
+
+async function reviewConversions(clientId: string, r: Range, channel: SearchTermChannel): Promise<TermConversionRow[]> {
+  const t = ppcSearchTermConversionsDaily;
+  const rows = await db
+    .select({
+      searchTerm: t.searchTerm,
+      bucket: t.bucket,
+      conversions: sql<string>`sum(${t.conversions})`,
+      allConversions: sql<string>`sum(${t.allConversions})`,
+    })
+    .from(t)
+    .where(
+      and(
+        eq(t.ppcClientId, clientId),
+        gte(t.date, r.from),
+        lte(t.date, r.to),
+        // Performance Max rows are the ones with no ad group.
+        channel === "pmax" ? eq(t.adGroupId, "") : sql`${t.adGroupId} <> ''`,
+      ),
+    )
+    .groupBy(t.searchTerm, t.bucket);
+  return rows.map((x) => ({ ...x, conversions: Number(x.conversions ?? 0), allConversions: Number(x.allConversions ?? 0) }));
+}
+
+async function priorTermTotals(clientId: string, r: Range, channel: SearchTermChannel) {
+  const t = channel === "pmax" ? ppcPmaxSearchTermsDaily : ppcSearchTermsDaily;
+  const rows = await db
+    .select({ searchTerm: t.searchTerm, clicks: sql<string>`sum(${t.clicks})`, costMicros: sql<string>`sum(${t.costMicros})` })
+    .from(t)
+    .where(and(eq(t.ppcClientId, clientId), gte(t.date, r.from), lte(t.date, r.to)))
+    .groupBy(t.searchTerm);
+  return new Map(rows.map((x) => [x.searchTerm, { clicks: Number(x.clicks ?? 0), cost: Number(x.costMicros ?? 0) / 1_000_000 }]));
+}
+
+// `through` is the last day data runs to (yesterday, Eastern): "too recent
+// to judge" is measured back from it.
+export async function getSearchTermsReview(
+  clientId: string,
+  range: Range,
+  prior: Range,
+  through: string,
+  channel: SearchTermChannel = "search",
+): Promise<SearchTermsReview> {
+  const [rows, conversions, priorTotals, [negCount], [listCount]] = await Promise.all([
+    reviewRows(clientId, range, channel),
+    reviewConversions(clientId, range, channel),
+    priorTermTotals(clientId, prior, channel),
+    db.select({ n: sql<string>`count(*)` }).from(ppcNegativeKeywords).where(eq(ppcNegativeKeywords.ppcClientId, clientId)),
+    db.select({ n: sql<string>`count(*)` }).from(ppcNegativeLists).where(eq(ppcNegativeLists.ppcClientId, clientId)),
+  ]);
+  // Cost per lead is priced on the terms themselves (the visible part of
+  // the spend): what was spent here over the leads it brought.
+  const first = buildReviewTerms(rows, conversions, priorTotals, { through, costPerLead: null });
+  const leads = first.reduce((n, t) => n + t.leads + t.unsplit, 0);
+  const spend = first.reduce((n, t) => n + t.cost, 0);
+  const costPerLead = leads > 0 ? spend / leads : null;
+  const terms = costPerLead === null ? first : buildReviewTerms(rows, conversions, priorTotals, { through, costPerLead });
+  const campaigns = new Map<string, { id: string; name: string; cost: number }>();
+  for (const r of rows) {
+    const c = campaigns.get(r.campaignId) ?? { id: r.campaignId, name: r.campaignName, cost: 0 };
+    c.cost += r.cost;
+    campaigns.set(r.campaignId, c);
+  }
+  return {
+    terms,
+    summary: summarize(terms),
+    words: wordRollup(terms),
+    keywords: channel === "pmax" ? [] : keywordRollup(rows, terms),
+    costPerLead,
+    leads,
+    campaigns: [...campaigns.values()].sort((a, b) => b.cost - a.cost),
+    negativesKnown: Number(negCount?.n ?? 0) + Number(listCount?.n ?? 0) > 0,
   };
 }
 

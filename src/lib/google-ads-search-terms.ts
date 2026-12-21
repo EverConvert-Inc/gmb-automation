@@ -48,30 +48,17 @@ export type SearchTermConversionRow = {
   allConversions: number;
 };
 
-export async function pullSearchTermConversions(
-  creds: RestCreds,
-  fromDate: string,
-  toDate: string,
-): Promise<SearchTermConversionRow[]> {
-  const [rows, actions] = await Promise.all([
-    search(
-      creds,
-      `SELECT campaign.id, ad_group.id, search_term_view.search_term, segments.date,
-              segments.conversion_action, segments.conversion_action_name, segments.conversion_action_category,
-              metrics.conversions, metrics.all_conversions
-       FROM search_term_view
-       WHERE segments.date BETWEEN '${fromDate}' AND '${toDate}'`,
-    ),
-    // Type and origin aren't segments, so they come from the action list.
-    // An action metrics report but the list doesn't (owned by another
-    // account — seen live) keeps the name and category from the segment.
-    search(
-      creds,
-      `SELECT conversion_action.id, conversion_action.name, conversion_action.type,
+const ACTIONS_QUERY = `SELECT conversion_action.id, conversion_action.name, conversion_action.type,
               conversion_action.category, conversion_action.origin
-       FROM conversion_action`,
-    ),
-  ]);
+       FROM conversion_action`;
+
+// Rows segmented by conversion action -> one row per term/place/action/day.
+// `view` is the row key holding the term; Performance Max rows have no ad
+// group and are stored with an empty ad_group_id.
+function toConversionRows(rows: Row[], actions: Row[], view: "searchTermView" | "campaignSearchTermView"): SearchTermConversionRow[] {
+  // Type and origin aren't segments, so they come from the action list.
+  // An action metrics report but the list doesn't (owned by another
+  // account — seen live) keeps the name and category from the segment.
   const byId = new Map(actions.map((a) => [str(a.conversionAction?.id), a.conversionAction ?? {}]));
   const out = new Map<string, SearchTermConversionRow>();
   for (const r of rows) {
@@ -87,8 +74,8 @@ export async function pullSearchTermConversions(
     const row: SearchTermConversionRow = {
       date: str(r.segments?.date),
       campaignId: str(r.campaign?.id),
-      adGroupId: str(r.adGroup?.id),
-      searchTerm: str(r.searchTermView?.searchTerm),
+      adGroupId: view === "searchTermView" ? str(r.adGroup?.id) : "",
+      searchTerm: str(r[view]?.searchTerm),
       conversionActionId,
       actionName,
       actionType,
@@ -98,10 +85,11 @@ export async function pullSearchTermConversions(
       conversions,
       allConversions,
     };
-    if (!row.date || !row.adGroupId || !row.searchTerm || !row.conversionActionId) continue;
+    if (!row.date || !row.campaignId || !row.searchTerm || !row.conversionActionId) continue;
+    if (view === "searchTermView" && !row.adGroupId) continue;
     // One row per unique key, summed — a duplicate from Google can never
     // abort the insert.
-    const key = [row.date, row.adGroupId, row.searchTerm, row.conversionActionId].join("\u0000");
+    const key = [row.date, row.campaignId, row.adGroupId, row.searchTerm, row.conversionActionId].join("\u0000");
     const prev = out.get(key);
     if (prev) {
       prev.conversions += conversions;
@@ -109,6 +97,25 @@ export async function pullSearchTermConversions(
     } else out.set(key, row);
   }
   return [...out.values()];
+}
+
+export async function pullSearchTermConversions(
+  creds: RestCreds,
+  fromDate: string,
+  toDate: string,
+): Promise<SearchTermConversionRow[]> {
+  const [rows, actions] = await Promise.all([
+    search(
+      creds,
+      `SELECT campaign.id, ad_group.id, search_term_view.search_term, segments.date,
+              segments.conversion_action, segments.conversion_action_name, segments.conversion_action_category,
+              metrics.conversions, metrics.all_conversions
+       FROM search_term_view
+       WHERE segments.date BETWEEN '${fromDate}' AND '${toDate}'`,
+    ),
+    search(creds, ACTIONS_QUERY),
+  ]);
+  return toConversionRows(rows, actions, "searchTermView");
 }
 
 // ---------------------------------------------------------------------------
@@ -230,8 +237,12 @@ export type PmaxSearchTermRow = {
 // Google has moved to Performance Max (pmax_campaign_settings
 // .local_services_enabled — see campaignChannel in google-ads.ts) is LSA,
 // not Performance Max, and is left out.
-export async function pullPmaxSearchTerms(creds: RestCreds, fromDate: string, toDate: string): Promise<PmaxSearchTermRow[]> {
-  const [rows, pmax] = await Promise.all([
+export async function pullPmaxSearchTerms(
+  creds: RestCreds,
+  fromDate: string,
+  toDate: string,
+): Promise<{ terms: PmaxSearchTermRow[]; conversions: SearchTermConversionRow[] }> {
+  const [rows, pmax, convRows, actions] = await Promise.all([
     search(
       creds,
       `SELECT campaign.id, campaign.name, campaign_search_term_view.search_term, segments.date,
@@ -246,6 +257,16 @@ export async function pullPmaxSearchTerms(creds: RestCreds, fromDate: string, to
        FROM campaign
        WHERE campaign.advertising_channel_type = 'PERFORMANCE_MAX'`,
     ),
+    search(
+      creds,
+      `SELECT campaign.id, campaign_search_term_view.search_term, segments.date,
+              segments.conversion_action, segments.conversion_action_name, segments.conversion_action_category,
+              metrics.conversions, metrics.all_conversions
+       FROM campaign_search_term_view
+       WHERE segments.date BETWEEN '${fromDate}' AND '${toDate}'
+         AND campaign.advertising_channel_type = 'PERFORMANCE_MAX'`,
+    ),
+    search(creds, ACTIONS_QUERY),
   ]);
   const lsa = new Set(
     pmax
@@ -277,5 +298,13 @@ export async function pullPmaxSearchTerms(creds: RestCreds, fromDate: string, to
       prev.conversions += row.conversions;
     } else out.set(key, row);
   }
-  return [...out.values()];
+  const terms = [...out.values()];
+  // Conversions only for terms that are stored (a click that day, not LSA).
+  const stored = new Set(terms.map((t) => [t.date, t.campaignId, t.searchTerm].join("\u0000")));
+  return {
+    terms,
+    conversions: toConversionRows(convRows, actions, "campaignSearchTermView").filter((c) =>
+      stored.has([c.date, c.campaignId, c.searchTerm].join("\u0000")),
+    ),
+  };
 }

@@ -105,7 +105,7 @@ export const BRIEF_SECTIONS: Array<{ kind: BriefItemKind; title: string; hint: s
   { kind: "tracking", title: "Check conversion tracking", hint: "Spending, with no Google conversion in 30 days and no CallRail linked.", tone: "red" },
   { kind: "spend_drop", title: "Spent far less than usual yesterday", hint: "Check billing, disapprovals and paused campaigns.", tone: "red" },
   { kind: "spend_up", title: "Spent far more than usual yesterday", hint: "Check for a budget change or a new broad-match keyword.", tone: "red" },
-  { kind: "negative", title: "Search terms to add as negatives", hint: `Each spent ${BRIEF.pauseMultiple}× the account's cost per lead this week with no conversion.`, tone: "amber" },
+  { kind: "negative", title: "Search terms to add as negatives", hint: `Each spent ${BRIEF.pauseMultiple}× the account's cost per lead this week with no lead, and no negative blocks it yet.`, tone: "amber" },
   { kind: "campaign", title: "Campaigns with no conversions this week", hint: `Each spent ${BRIEF.pauseMultiple}× the account's cost per lead with no Google conversion. Worth a look.`, tone: "muted" },
   { kind: "cost", title: "Cost per lead going up", hint: `Up ${Math.round(BRIEF.costRiseShare * 100)}% or more on last week.`, tone: "amber" },
   { kind: "scale", title: "Room to scale", hint: "Budget is holding these back, and they sign cases at or below the other accounts' cost.", tone: "green" },
@@ -172,7 +172,7 @@ export function buildBrief(i: BriefInputs): AccountBrief {
     for (const t of terms) {
       items.push({
         kind: "negative",
-        text: `“${t.name}” (${t.context}) — ${usd(t.cost)} this week, ${plural(t.clicks, "click")}, no conversions; your cost per lead is ${usd(baseline)}.`,
+        text: `“${t.name}” (${t.context}) — ${usd(t.cost)} this week, ${plural(t.clicks, "click")}, no lead; your cost per lead is ${usd(baseline)}.`,
         short: `“${t.name}” — ${usd(t.cost)} on ${plural(t.clicks, "click")}; cost per lead is ${usd(baseline)}`,
         dollars: t.cost,
       });

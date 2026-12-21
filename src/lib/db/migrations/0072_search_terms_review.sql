@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS "ppc_search_term_conversions_daily" (
 	"conversions" numeric(14, 2) DEFAULT '0' NOT NULL,
 	"all_conversions" numeric(14, 2) DEFAULT '0' NOT NULL,
 	"ingested_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "ppc_search_term_conversions_daily_unique" UNIQUE("ppc_client_id","date","ad_group_id","search_term_hash","conversion_action_id")
+	CONSTRAINT "ppc_search_term_conversions_daily_unique" UNIQUE("ppc_client_id","date","google_ads_campaign_id","ad_group_id","search_term_hash","conversion_action_id")
 );
 --> statement-breakpoint
 ALTER TABLE "ppc_search_term_conversions_daily" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
