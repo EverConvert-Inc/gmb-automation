@@ -88,6 +88,22 @@ function errorsByOp(errors: RestErrorDetail[]): Map<number, string> {
   return out;
 }
 
+// Did Google definitely apply nothing? Only a 4xx refusal says so. A 5xx,
+// a timeout (408) or a rate limit (429) can arrive after the change was
+// applied, so those — like a dropped connection — are "not known".
+const definitelyRefused = (err: unknown): err is GoogleAdsRestError =>
+  err instanceof GoogleAdsRestError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+
+// The resource name Google returned for operation i — its confirmation
+// that the operation was applied.
+const confirmedName = (res: { mutateOperationResponses?: Array<Record<string, { resourceName?: string } | undefined>> }, i: number): string | null =>
+  Object.values(res.mutateOperationResponses?.[i] ?? {})[0]?.resourceName || null;
+
+// One writer at a time per client for the stored negatives and the
+// blocked stamps — the same lock the search-terms sync holds.
+const lockClient = (tx: { execute: (q: ReturnType<typeof sql>) => Promise<unknown> }, clientId: string) =>
+  tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ppc-search-terms:${clientId}`}))`);
+
 const partialErrors = (res: { partialFailureError?: { details?: Array<{ errors?: RestErrorDetail[] }> } }) =>
   res.partialFailureError?.details?.flatMap((d) => d.errors ?? []) ?? [];
 
@@ -237,7 +253,14 @@ export async function checkNegatives(clientId: string, items: NegativeRequestIte
 }
 
 export type NegativesResult =
-  | { ok: true; created: NegativeLine[]; refused: Array<NegativeLine & { message: string }>; skipped: SkippedNegative[] }
+  | {
+      ok: true;
+      created: NegativeLine[];
+      refused: Array<NegativeLine & { message: string }>;
+      skipped: SkippedNegative[];
+      // Google neither confirmed nor refused these — check Google Ads.
+      unconfirmed: NegativeLine[];
+    }
   // changed: the account or the selection differs from what was checked.
   // unknown: Google gave no answer, so it isn't known whether they exist.
   | { ok: false; error: string; changed?: boolean; unknown?: boolean };
@@ -264,19 +287,24 @@ export async function createNegatives(
   } catch (err) {
     // A refusal from Google means nothing was applied; anything else (a
     // timeout, a dropped connection) means it isn't known.
-    if (err instanceof GoogleAdsRestError) return { ok: false, error: `Google refused the request, so nothing was added: ${err.message}` };
-    return { ok: false, unknown: true, error: `No answer from Google (${stringifyError(err)}). The negatives may or may not have been added — check Google Ads before trying again.` };
+    if (definitelyRefused(err)) return { ok: false, error: `Google refused the request, so nothing was added: ${err.message}` };
+    return { ok: false, unknown: true, error: `No clear answer from Google (${stringifyError(err)}). The negatives may or may not have been added — check Google Ads before trying again.` };
   }
   const refusedAt = errorsByOp(partialErrors(res));
-  const created = d.planned.filter((_, i) => !refusedAt.has(i));
   const refused = d.planned.flatMap((p, i) => (refusedAt.has(i) ? [{ ...lineOf(p), message: refusedAt.get(i)! }] : []));
-  // The resource name Google gave each negative it created — what undo
-  // needs to remove exactly these and nothing else.
-  const recorded: RecordedNegative[] = d.planned.flatMap((p, i) => {
-    if (refusedAt.has(i)) return [];
-    const response = res.mutateOperationResponses?.[i] ?? {};
-    const resourceName = Object.values(response)[0]?.resourceName ?? null;
-    return [{ ...lineOf(p), target: p.target, resourceName, undoneAt: null }];
+  // Created = Google returned its resource name. That name is also what
+  // undo needs to remove exactly these and nothing else. An operation with
+  // neither a name nor a refusal is not known either way, and is reported
+  // as such rather than counted as created.
+  const created: PlannedNegative[] = [];
+  const unconfirmed: PlannedNegative[] = [];
+  const recorded: RecordedNegative[] = [];
+  d.planned.forEach((p, i) => {
+    if (refusedAt.has(i)) return;
+    const resourceName = confirmedName(res, i);
+    if (!resourceName) return void unconfirmed.push(p);
+    created.push(p);
+    recorded.push({ ...lineOf(p), target: p.target, resourceName, undoneAt: null });
   });
 
   // They exist in Google Ads now. Recording that must not turn a success
@@ -290,13 +318,17 @@ export async function createNegatives(
       result: { created: recorded, refused, skipped: d.skipped } satisfies SendRecord,
     });
     await db.transaction(async (tx) => {
+      await lockClient(tx, clientId);
       await insertNegatives(tx, clientId, created.map(plannedToNegative));
       await recomputeBlocked(tx, clientId);
     });
   } catch (err) {
-    console.error(`[negatives] created ${created.length} for ${clientId} but could not record them: ${stringifyError(err)}`);
+    // The names are the only way to undo these, so they go in the log.
+    console.error(
+      `[negatives] created ${created.length} for ${clientId} but could not record them: ${stringifyError(err)} — ${JSON.stringify(recorded.map((r) => r.resourceName))}`,
+    );
   }
-  return { ok: true, created: created.map(lineOf), refused, skipped: d.skipped };
+  return { ok: true, created: created.map(lineOf), refused, skipped: d.skipped, unconfirmed: unconfirmed.map(lineOf) };
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +383,7 @@ export type UndoResult =
     }
   | { ok: false; error: string; unknown?: boolean };
 
+const LIVE_READ_BATCH = 500;
 const quote = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
 // Removes negatives this app added in one recorded batch: all of them, or
@@ -366,7 +399,10 @@ export async function undoNegatives(clientId: string, sendId: string, only: stri
   if (wanted.length === 0) return { ok: false, error: "Nothing left to undo in that batch." };
 
   const creds = await credentials(clientId);
-  const names = wanted.map((c) => c.resourceName!);
+  // One entry per resource name, so results line up with operations.
+  const seenNames = new Set<string>();
+  const unique = wanted.filter((c) => !seenNames.has(c.resourceName!) && seenNames.add(c.resourceName!));
+  const names = unique.map((c) => c.resourceName!);
   if (names.some((rn) => !negativeResourceKind(rn, creds.customerId))) {
     return { ok: false, error: "That batch names something that isn't a negative keyword of this account, so nothing was removed." };
   }
@@ -378,11 +414,16 @@ export async function undoNegatives(clientId: string, sendId: string, only: stri
     const list = names.filter((rn) => negativeResourceKind(rn, creds.customerId) === kind);
     if (list.length === 0) return [];
     const status = resource === "shared_criterion" ? "" : ` AND ${resource}.status != 'REMOVED'`;
-    const rows = await search(
-      creds,
-      `SELECT ${resource}.resource_name, ${resource}.keyword.text, ${resource}.keyword.match_type${hasNegativeField ? `, ${resource}.negative` : ""}
-       FROM ${resource} WHERE ${resource}.resource_name IN (${list.map(quote).join(", ")})${status}`,
-    );
+    const rows: Row[] = [];
+    for (let i = 0; i < list.length; i += LIVE_READ_BATCH) {
+      rows.push(
+        ...(await search(
+          creds,
+          `SELECT ${resource}.resource_name, ${resource}.keyword.text, ${resource}.keyword.match_type${hasNegativeField ? `, ${resource}.negative` : ""}
+           FROM ${resource} WHERE ${resource}.resource_name IN (${list.slice(i, i + LIVE_READ_BATCH).map(quote).join(", ")})${status}`,
+        )),
+      );
+    }
     return rows.map((r) => (r[key] ?? {}) as Live);
   };
   const [campaign, adGroup, shared] = await Promise.all([
@@ -396,7 +437,7 @@ export async function undoNegatives(clientId: string, sendId: string, only: stri
   const alreadyGone: RecordedNegative[] = [];
   const kept: Array<NegativeLine & { message: string }> = [];
   const toRemove: RecordedNegative[] = [];
-  for (const c of wanted) {
+  for (const c of unique) {
     const l = live.get(c.resourceName!);
     if (!l) {
       alreadyGone.push(c);
@@ -409,20 +450,23 @@ export async function undoNegatives(clientId: string, sendId: string, only: stri
     else kept.push({ ...lineOf2(c), message: "It no longer matches what was added here, so it was left alone." });
   }
 
-  let removed: RecordedNegative[] = [];
+  const removed: RecordedNegative[] = [];
   if (toRemove.length > 0) {
     const ops = buildRemoveOps(creds.customerId, toRemove.map((c) => c.resourceName!), new Set(names));
     let res;
     try {
       res = await restMutate(creds.token, creds.customerId, ops, { validateOnly: false, loginCustomerId: creds.loginCustomerId, partialFailure: true });
     } catch (err) {
-      if (err instanceof GoogleAdsRestError) return { ok: false, error: `Google refused the request, so nothing was removed: ${err.message}` };
-      return { ok: false, unknown: true, error: `No answer from Google (${stringifyError(err)}). They may or may not have been removed — check Google Ads before trying again.` };
+      if (definitelyRefused(err)) return { ok: false, error: `Google refused the request, so nothing was removed: ${err.message}` };
+      return { ok: false, unknown: true, error: `No clear answer from Google (${stringifyError(err)}). They may or may not have been removed — check Google Ads before trying again.` };
     }
+    // Removed = Google named it in its answer. Anything else stays listed
+    // as in place, so it can be tried again.
     const failedAt = errorsByOp(partialErrors(res));
-    removed = toRemove.filter((_, i) => !failedAt.has(i));
     toRemove.forEach((c, i) => {
       if (failedAt.has(i)) kept.push({ ...lineOf2(c), message: failedAt.get(i)! });
+      else if (confirmedName(res, i) === c.resourceName) removed.push(c);
+      else kept.push({ ...lineOf2(c), message: "Google didn't confirm it was removed — check Google Ads, then try again." });
     });
   }
 
@@ -431,11 +475,16 @@ export async function undoNegatives(clientId: string, sendId: string, only: stri
   try {
     const now = new Date().toISOString();
     const done = new Set([...removed, ...alreadyGone].map((c) => c.resourceName));
-    const next: SendRecord = {
-      ...record,
-      created: record.created.map((c) => (c.resourceName && done.has(c.resourceName) ? { ...c, undoneAt: now, undoneBy } : c)),
-    };
-    await db.transaction(async (tx) => {
+    if (done.size > 0) await db.transaction(async (tx) => {
+      await lockClient(tx, clientId);
+      // Mark them on the record as it is now, not as it was read above —
+      // someone else may have undone other items of this batch meanwhile.
+      const [fresh] = await tx.select().from(ppcNegativeKeywordSends).where(eq(ppcNegativeKeywordSends.id, sendId)).for("update");
+      const current = (fresh?.result ?? record) as SendRecord;
+      const next: SendRecord = {
+        ...current,
+        created: current.created.map((c) => (c.resourceName && !c.undoneAt && done.has(c.resourceName) ? { ...c, undoneAt: now, undoneBy } : c)),
+      };
       await tx.update(ppcNegativeKeywordSends).set({ result: next }).where(eq(ppcNegativeKeywordSends.id, sendId));
       // Drop the stored copy of each (one row apiece), then re-stamp terms.
       for (const c of [...removed, ...alreadyGone]) {

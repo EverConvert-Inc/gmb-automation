@@ -25,6 +25,7 @@ import {
   buildReviewTerms,
   keywordRollup,
   ownKeywordWords,
+  REVIEW_RULES,
   summarize,
   wordRollup,
   type KeywordRollupRow,
@@ -350,6 +351,7 @@ async function otherAccountsForTerms(clientId: string, r: Range): Promise<Record
     open_cost_micros: string;
     campaign_ids: string[] | null;
     lead: boolean;
+    is_keyword: boolean;
   }>(sql`
     with mine as (
       select distinct search_term from ppc_search_terms_daily
@@ -359,7 +361,8 @@ async function otherAccountsForTerms(clientId: string, r: Range): Promise<Record
       select d.ppc_client_id, d.search_term, sum(d.clicks) as clicks, sum(d.cost_micros) as cost_micros,
              sum(d.conversions) as conversions,
              coalesce(sum(d.cost_micros) filter (where d.is_open), 0) as open_cost_micros,
-             array_agg(distinct d.google_ads_campaign_id) filter (where d.is_open) as campaign_ids
+             array_agg(distinct d.google_ads_campaign_id) filter (where d.is_open) as campaign_ids,
+             bool_or(d.status in ('ADDED', 'ADDED_EXCLUDED')) as is_keyword
       from (
         select *, (blocked_by = '' and status not in ('EXCLUDED', 'ADDED_EXCLUDED')) as is_open
         from ppc_search_terms_daily
@@ -377,7 +380,8 @@ async function otherAccountsForTerms(clientId: string, r: Range): Promise<Record
       group by ppc_client_id, search_term
     )
     select t.ppc_client_id as client_id, cl.name, t.search_term, t.clicks, t.cost_micros, t.open_cost_micros, t.campaign_ids,
-           (t.conversions - coalesce(c.non_lead, 0) >= 0.005 or coalesce(c.signed_or_qualified, 0) > 0) as lead
+           (t.conversions - coalesce(c.non_lead, 0) >= ${REVIEW_RULES.leadEpsilon} or coalesce(c.signed_or_qualified, 0) > 0) as lead,
+           t.is_keyword
     from t
     join ppc_clients cl on cl.id = t.ppc_client_id and cl.is_active
       and cl.google_ads_customer_id is not null and cl.google_ads_oauth_token_id is not null
@@ -393,6 +397,7 @@ async function otherAccountsForTerms(clientId: string, r: Range): Promise<Record
       openCost: Number(x.open_cost_micros ?? 0) / 1_000_000,
       campaignIds: x.campaign_ids ?? [],
       lead: x.lead === true,
+      isKeyword: x.is_keyword === true,
     });
   }
   return out;
@@ -522,7 +527,7 @@ export async function getSearchTermsReview(
   const first = buildReviewTerms(rows, conversions, priorTotals, { through, costPerLead: null });
   const leads = first.reduce((n, t) => n + t.leads + t.unsplit, 0);
   const spend = first.reduce((n, t) => n + t.cost, 0);
-  const costPerLead = leads > 0 ? spend / leads : null;
+  const costPerLead = leads >= REVIEW_RULES.minLeadsForCostPerLead ? spend / leads : null;
   const terms = costPerLead === null ? first : buildReviewTerms(rows, conversions, priorTotals, { through, costPerLead });
   const campaigns = new Map<string, { id: string; name: string; cost: number }>();
   for (const r of rows) {

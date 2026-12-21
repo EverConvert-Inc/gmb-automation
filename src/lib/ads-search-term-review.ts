@@ -17,6 +17,7 @@
 //      free legal aid, another kind of law…).
 
 import { termWords } from "./ads-negative-match";
+import { bucketFor, type Bucket } from "./ads-reconciliation-auto";
 
 export const REVIEW_RULES = {
   // Clicks at or above this are enough evidence on their own.
@@ -32,9 +33,28 @@ export const REVIEW_RULES = {
   // Word rollup: a word or pair must appear in at least this many terms.
   minTermsPerWord: 2,
   maxWords: 60,
+  // Conversions are stored rounded to a cent per row, so sums of fractional
+  // (data-driven) conversions drift by a few hundredths. A difference under
+  // this is rounding, not a lead. The SQL readers use the same number.
+  leadEpsilon: 0.05,
+  // An account needs at least this many leads in the window before "cost
+  // per lead" means anything; under it the fixed dollar bar is used.
+  minLeadsForCostPerLead: 1,
 };
 
 export const LEAD_BUCKETS = ["calls", "forms", "signed", "qualified"] as const;
+
+// The bucket stored with a search term's conversions. bucketFor was written
+// for the CallRail comparison, where "other" also holds real leads CallRail
+// simply can't see — a message, a Google-hosted lead form, an imported
+// lead. For a search term those are leads: the person got in touch. They
+// are stored as "forms" (a written enquiry), so no reader calls them waste.
+const WRITTEN_LEAD_CATEGORIES = new Set(["MESSAGE_LEAD", "SUBMIT_LEAD_FORM", "BOOK_APPOINTMENT", "REQUEST_QUOTE", "IMPORTED_LEAD"]);
+export function termLeadBucket(a: { type: string; category: string; name?: string; origin?: string }): Bucket {
+  const b = bucketFor(a);
+  if (b === "other" && !/\brepeat\b/i.test(a.name ?? "") && (WRITTEN_LEAD_CATEGORIES.has(a.category) || a.type === "LEAD_FORM_SUBMIT")) return "forms";
+  return b;
+}
 
 // ---------------------------------------------------------------------------
 // Intent — only what the words reliably say
@@ -56,13 +76,30 @@ export const INTENTS: Record<IntentKey, { label: string; why: string }> = {
 // "lawyer for accident with geico driver" is a client, "geico claims phone
 // number" is not.
 const LEGAL = /\b(lawyers?|attorneys?|abogad[oa]s?|law (firm|office|group)|legal|sue|lawsuit|demanda)\b/;
+// A search about being hurt is a possible client whatever else it says:
+// "on the job injury lawyer", "dui accident lawyer" (the victim),
+// "landlord negligence injury lawyer".
+const INJURY = /\b(accidents?|accidente|injur\w+|crash|wreck|collision|victims?|hurt|wrongful death|hit by|negligen\w+|malpractice|workers'? comp\w*)\b/;
+// "free consultation" is how law firms advertise; it is not legal aid.
+const CONSULT = /\b(consult\w*|case (review|evaluation)|evaluation)\b/;
 
 // Order matters: the first rule that matches names the term. Each pattern is
 // kept to words that mean one thing — "will", "trust", "bar" and question
 // words are left out on purpose, because people who become clients use them.
 const INTENT_RULES: Array<{ key: IntentKey; pattern: RegExp; unless?: RegExp }> = [
-  { key: "free", pattern: /\b(pro ?bono|legal aid|free (lawyers?|attorneys?|legal|advice)|(abogad[oa]s?|asesoria|ayuda) (legal )?(gratis|gratuit[ao]s?)|low income|legal help line)\b/ },
-  { key: "jobs", pattern: /\b(jobs?|careers?|salary|salaries|hiring|internships?|paralegal (jobs?|school|course|certificate)|law school|lsat|bar exam|how to become|resume|indeed|glassdoor)\b/ },
+  {
+    key: "free",
+    pattern: /\b(pro ?bono|legal aid|free (lawyers?|attorneys?|legal|advice)|(abogad[oa]s?|asesoria|ayuda) (legal )?(gratis|gratuit[ao]s?)|low income|legal help line)\b/,
+    unless: CONSULT,
+  },
+  {
+    // "job" and "hiring" alone are left out: "on the job injury" and
+    // "hiring a lawyer" are clients.
+    key: "jobs",
+    pattern:
+      /\b(careers?|salary|salaries|internships?|law school|lsat|bar exam|how to become|resume|indeed|glassdoor)\b|\b(lawyer|attorney|paralegal|legal|legal assistant|law firm) (jobs?|hiring|school|course|certificate|degree)\b|\bjobs? (hiring|openings?|near me)\b|\b(now|is|are) hiring\b/,
+    unless: /\b(career|job)[ -]ending\b|\bon the job\b/,
+  },
   {
     key: "insurance",
     pattern: /\b(geico|state ?farm|allstate|usaa|liberty mutual|aflac|sedgwick)\b|\b(claims?|policy) (phone )?(number|department|status|login|portal)\b/,
@@ -74,13 +111,21 @@ const INTENT_RULES: Array<{ key: IntentKey; pattern: RegExp; unless?: RegExp }> 
     unless: LEGAL,
   },
   { key: "directory", pattern: /\b(bar association|state bar|(georgia|carolina|tennessee|florida|ohio|ga|sc|nc|tn|fl) bar|lawyer referral|referral service|avvo|martindale|super ?lawyers?|justia|findlaw|nolo|legalzoom|legal ?shield)\b/ },
-  { key: "other_law", pattern: /\b(divorce|custody|child support|family law|criminal|dui|dwi|felony|misdemeanor|expunge\w*|immigration|green card|asylum|bankruptcy|chapter (7|13)|eviction|landlord|tenant|probate|estate planning|patent|trademark|copyright|tax (attorney|lawyer)|(traffic|speeding) ticket|real estate (attorney|lawyer)|defense (attorney|lawyer)|small claims)\b/ },
+  { key: "other_law", pattern: /\b(divorce|custody|child support|family law|criminal|dui|dwi|felony|misdemeanor|expunge\w*|immigration|green card|asylum|bankruptcy|chapter (7|13)|eviction|landlord|tenant|probate|estate planning|patent|trademark|copyright|tax (attorney|lawyer)|(traffic|speeding) ticket|real estate (attorney|lawyer)|defense (attorney|lawyer)|small claims)\b/, unless: INJURY },
   { key: "diy", pattern: /\b(statute of limitations|settlement calculator|average settlement|template|sample letter|definition|meaning|wikipedia|reddit)\b/ },
 ];
 
-export function intentOf(term: string): IntentKey | null {
+// ownWords: every word in the account's own keywords. When the words that
+// triggered a rule are all words the account bids on ("dui" for a firm
+// that takes DUI cases), the rule says nothing about this account.
+export function intentOf(term: string, ownWords?: Set<string>): IntentKey | null {
   const t = termWords(term).join(" ");
-  for (const r of INTENT_RULES) if (r.pattern.test(t) && !(r.unless && r.unless.test(t))) return r.key;
+  for (const r of INTENT_RULES) {
+    const m = r.pattern.exec(t);
+    if (!m || (r.unless && r.unless.test(t))) continue;
+    if (ownWords && ownWords.size > 0 && termWords(m[0]).every((w) => ownWords.has(w))) continue;
+    return r.key;
+  }
   return null;
 }
 
@@ -154,6 +199,7 @@ export type ReviewTerm = {
   places: TermPlace[];
   state: TermState;
   openCost: number; // cost in places where it is not blocked
+  openClicks: number; // clicks in those places — what the verdict is judged on
   lastDate: string;
   intent: IntentKey | null;
   verdict: TermVerdict;
@@ -198,7 +244,7 @@ function judge(t: Omit<ReviewTerm, "verdict" | "reason">, ctx: ReviewContext): {
     return { verdict: "hold", reason: `Last click ${age <= 0 ? "yesterday" : `${age + 1} days ago`} — a lead can still be credited to it.${tapNote}` };
   }
   const costBar = ctx.costPerLead !== null ? ctx.costPerLead * REVIEW_RULES.costShareOfCostPerLead : REVIEW_RULES.minCostNoLeads;
-  if (t.clicks >= REVIEW_RULES.minClicks) return { verdict: "review", reason: `${t.clicks} clicks and no lead.${tapNote}` };
+  if (t.openClicks >= REVIEW_RULES.minClicks) return { verdict: "review", reason: `${t.openClicks} clicks and no lead.${tapNote}` };
   if (t.openCost >= costBar) {
     return {
       verdict: "review",
@@ -207,7 +253,7 @@ function judge(t: Omit<ReviewTerm, "verdict" | "reason">, ctx: ReviewContext): {
         : `Cost $${Math.round(t.openCost)} and no lead.${tapNote}`,
     };
   }
-  return { verdict: "hold", reason: `${t.clicks} click${t.clicks === 1 ? "" : "s"} — not enough to judge.${tapNote}` };
+  return { verdict: "hold", reason: `${t.openClicks} click${t.openClicks === 1 ? "" : "s"} — not enough to judge.${tapNote}` };
 }
 
 const fmt = (n: number) => (Number.isInteger(Math.round(n * 100) / 100) ? String(Math.round(n)) : n.toFixed(2));
@@ -224,6 +270,7 @@ export function buildReviewTerms(
     if (list) list.push(c);
     else convByTerm.set(c.searchTerm, [c]);
   }
+  const ownWords = ownKeywordWords(rows);
   const byTerm = new Map<string, TermPlaceRow[]>();
   for (const r of rows) {
     const list = byTerm.get(r.searchTerm);
@@ -301,8 +348,8 @@ export function buildReviewTerms(
       leads,
       taps,
       otherConversions: other,
-      // Fractional attribution rounds per row; under a hundredth is noise.
-      unsplit: unsplit < 0.01 ? 0 : unsplit,
+      // Rounding drift, not a conversion (see leadEpsilon).
+      unsplit: unsplit < REVIEW_RULES.leadEpsilon ? 0 : unsplit,
       signed,
       qualified,
       keywords: [...keywords.values()],
@@ -320,8 +367,9 @@ export function buildReviewTerms(
       })),
       state,
       openCost: placeList.filter((p) => !p.blocked).reduce((n, p) => n + p.cost, 0),
+      openClicks: placeList.filter((p) => !p.blocked).reduce((n, p) => n + p.clicks, 0),
       lastDate,
-      intent: intentOf(searchTerm),
+      intent: intentOf(searchTerm, ownWords),
       prior: prior.get(searchTerm) ?? null,
     };
     out.push({ ...base, ...judge(base, ctx) });
@@ -375,7 +423,7 @@ export function wordRollup(terms: ReviewTerm[], ownWords: Set<string> = new Set(
     for (const g of grams) {
       const row = map.get(g) ?? { words: g, terms: 0, clicks: 0, cost: 0, leadTerms: 0, leadCost: 0, campaignIds: [], campaigns: new Set<string>() };
       row.terms += 1;
-      row.clicks += t.clicks;
+      row.clicks += t.openClicks;
       row.cost += t.openCost;
       if (lead) {
         row.leadTerms += 1;
@@ -465,6 +513,8 @@ export type OtherAccount = {
   campaignIds: string[];
   // It brought a lead in that account.
   lead: boolean;
+  // It is one of that account's own keywords — never offered as a negative.
+  isKeyword: boolean;
 };
 
 export function summarize(terms: ReviewTerm[]): ReviewSummary {
@@ -478,6 +528,8 @@ export function summarize(terms: ReviewTerm[]): ReviewSummary {
   for (const t of terms) {
     s[t.verdict].terms += 1;
     s[t.verdict].cost += t.verdict === "blocked" ? t.cost : t.openCost;
+    // The blocked part of a partly blocked term's spend is dealt with too.
+    if (t.verdict !== "blocked") s.blocked.cost += t.cost - t.openCost;
     if (t.verdict === "blocked" && hasLead(t)) {
       s.blockedWithLeads.terms += 1;
       s.blockedWithLeads.cost += t.cost;

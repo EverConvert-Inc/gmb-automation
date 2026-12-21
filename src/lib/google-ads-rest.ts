@@ -100,7 +100,10 @@ export async function restSearch(
     });
     const json = (await res.json().catch(() => null)) as { results?: Array<Record<string, unknown>>; nextPageToken?: string } | null;
     if (!res.ok) throw toError(res.status, json);
-    rows.push(...(json?.results ?? []));
+    // A 200 whose body can't be read is not "no rows": callers replace
+    // stored data with, and make removal decisions from, what comes back.
+    if (json === null) throw new Error("Google Ads answered, but the answer couldn't be read.");
+    rows.push(...(json.results ?? []));
     pageToken = json?.nextPageToken || undefined;
   } while (pageToken);
   return rows;
@@ -128,5 +131,8 @@ export async function restMutate(
   });
   const json = (await res.json().catch(() => null)) as MutateResponse | null;
   if (!res.ok) throw toError(res.status, json);
+  // A real (non-dry-run) mutate whose answer can't be read: it isn't known
+  // what was applied. Not a GoogleAdsRestError, so callers report "unknown".
+  if (json === null && !opts.validateOnly) throw new Error("Google Ads answered, but the answer couldn't be read.");
   return json ?? {};
 }

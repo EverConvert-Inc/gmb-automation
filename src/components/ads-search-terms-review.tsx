@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Ban, ChevronDown, ChevronUp, Download, KeyRound, ListFilter, Search, ShieldCheck, Type } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -65,9 +65,12 @@ function pctChange(current: number, prior: number | null): string | null {
   return `${pct > 0 ? "+" : "−"}${Math.abs(pct).toFixed(0)}%`;
 }
 
+// Search terms are text typed by strangers: a cell that starts with = + - @
+// would run as a formula in Excel, so it gets a leading apostrophe.
 function csvCell(v: string | number): string {
-  const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const raw = String(v);
+  const s = typeof v === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 export function SearchTermsReview({
@@ -126,12 +129,16 @@ export function SearchTermsReview({
     return [...m.entries()].sort((a, b) => b[1].cost - a[1].cost);
   }, [inCampaign]);
 
+  // The intent chips only show on these two tabs, and only for groups this
+  // campaign has — a filter that can't be seen must not be filtering.
+  const showIntents = view === "review" || view === "all";
+  const activeIntent = showIntents && intents.some(([k]) => k === intent) ? intent : "";
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = inCampaign.filter(
       (t) =>
         (view === "all" || t.verdict === view) &&
-        (!intent || t.intent === intent) &&
+        (!activeIntent || t.intent === activeIntent) &&
         (!q || t.searchTerm.includes(q) || t.keywords.some((k) => k.text.toLowerCase().includes(q))),
     );
     const dir = sort.desc ? -1 : 1;
@@ -140,7 +147,7 @@ export function SearchTermsReview({
     return [...list].sort((a, b) =>
       sort.key === "term" ? dir * a.searchTerm.localeCompare(b.searchTerm) : dir * (value(a) - value(b)) || b.cost - a.cost,
     );
-  }, [inCampaign, view, intent, query, sort]);
+  }, [inCampaign, view, activeIntent, query, sort]);
 
   const visible = rows.slice(0, shown);
   // Not tickable: already blocked everywhere, or one of the account's own
@@ -165,7 +172,9 @@ export function SearchTermsReview({
       else next.set(item.key, item);
       return next;
     });
-  const pickable = visible.filter(selectable);
+  // "Select all" leaves out terms that brought a lead; those can only be
+  // ticked one at a time, on purpose.
+  const pickable = visible.filter((t) => selectable(t) && !hasLead(t));
   const allPicked = pickable.length > 0 && pickable.every((t) => selected.has(`t:${t.searchTerm}`));
   const toggleAll = () =>
     setSelected((prev) => {
@@ -209,7 +218,8 @@ export function SearchTermsReview({
         .map(csvCell)
         .join(","),
     );
-    const blob = new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" });
+    // The BOM makes Excel read accents (Spanish terms) correctly.
+    const blob = new Blob(["\ufeff", [head.join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `${fileStem}-${view}.csv`;
@@ -277,7 +287,10 @@ export function SearchTermsReview({
                 aria-label="Campaign"
                 value={campaign}
                 onChange={(e) => {
+                  // What a ticked term is added to depends on the campaign
+                  // in view, so the selection starts over with it.
                   setCampaign(e.target.value);
+                  setSelected(new Map());
                   setShown(PAGE);
                 }}
               >
@@ -304,22 +317,28 @@ export function SearchTermsReview({
               />
             </label>
           </div>
+          {campaign && (
+            <p className="text-xs text-muted-foreground">
+              Clicks and cost are for this campaign. Leads and the status are for the term across the whole account, and a ticked term is added
+              to this campaign only.
+            </p>
+          )}
 
-          {intents.length > 0 && (view === "review" || view === "all") && (
+          {intents.length > 0 && showIntents && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-muted-foreground">Grouped by what the search was for (our grouping):</span>
               {intents.map(([key, g]) => (
                 <button
                   key={key}
                   type="button"
-                  aria-pressed={intent === key}
+                  aria-pressed={activeIntent === key}
                   onClick={() => {
-                    setIntent(intent === key ? "" : key);
+                    setIntent(activeIntent === key ? "" : key);
                     setShown(PAGE);
                   }}
                   className={cn(
                     "rounded-full border px-2.5 py-1",
-                    intent === key ? "border-brand bg-brand/10 text-foreground" : "border-border text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                    activeIntent === key ? "border-brand bg-brand/10 text-foreground" : "border-border text-muted-foreground hover:border-foreground/40 hover:text-foreground",
                   )}
                 >
                   {INTENTS[key].label} · {g.terms} · {USD.format(g.cost)}
@@ -398,6 +417,8 @@ export function SearchTermsReview({
               <tbody className="divide-y">
                 {words.map((w) => {
                   const key = `w:${w.words}`;
+                  // With a campaign in view, a word is added to that campaign only.
+                  const wordCampaigns = campaign ? w.campaignIds.filter((id) => id === campaign) : w.campaignIds;
                   return (
                     <tr key={w.words}>
                       <td className="px-3 py-2">
@@ -406,7 +427,9 @@ export function SearchTermsReview({
                           className="h-4 w-4"
                           aria-label={`Select ${w.words}`}
                           checked={selected.has(key)}
-                          onChange={() => toggle({ key, kind: "word", text: w.words, cost: w.cost - w.leadCost, campaignIds: w.campaignIds, adGroupIds: [] })}
+                          disabled={wordCampaigns.length === 0}
+                          title={wordCampaigns.length === 0 ? "No open terms with this word in the campaign in view" : undefined}
+                          onChange={() => toggle({ key, kind: "word", text: w.words, cost: w.cost - w.leadCost, campaignIds: wordCampaigns, adGroupIds: [] })}
                         />
                       </td>
                       <td className={cn(TD, "font-medium")}>{w.words}</td>
@@ -476,7 +499,12 @@ function TermRow({
   others?: OtherAccount[];
   onToggle?: () => void;
 }) {
-  const change = comparable ? pctChange(t.cost, t.prior?.cost ?? null) : null;
+  // With one campaign in view, clicks and cost are that campaign's; the
+  // change, the leads and the verdict stay the term's across the account.
+  const inView = campaign ? t.places.filter((p) => p.campaignId === campaign) : null;
+  const clicks = inView ? inView.reduce((n, p) => n + p.clicks, 0) : t.clicks;
+  const cost = inView ? inView.reduce((n, p) => n + p.cost, 0) : t.cost;
+  const change = comparable && !inView ? pctChange(t.cost, t.prior?.cost ?? null) : null;
   const campaignNames = [...new Set(t.places.filter((p) => !campaign || p.campaignId === campaign).map((p) => p.campaignName))];
   const blockers = [...new Set(t.places.map((p) => p.blockedBy).filter(Boolean))];
   const leadTotal = t.leads + t.unsplit;
@@ -541,8 +569,8 @@ function TermRow({
           </div>
         )}
       </td>
-      <td className={TDR}>{INT.format(t.clicks)}</td>
-      <td className={TDR}>{USD.format(t.cost)}</td>
+      <td className={TDR}>{INT.format(clicks)}</td>
+      <td className={TDR}>{USD.format(cost)}</td>
       <td className={TDR}>
         {change === null ? (
           <span className="text-[11px] text-muted-foreground">—</span>
@@ -655,7 +683,15 @@ type DestKind = NegativeDestination["kind"];
 // that ran there, added to the campaign(s) they ran in there.
 type OtherBatch = { clientId: string; name: string; items: NegativeRequestItem[] };
 type OtherCheck = OtherBatch & { check: NegativesCheck | null; error: string | null };
-type OtherDone = { name: string; created: number; refused: Array<{ text: string; where: string; message: string }>; error: string | null; unknown?: boolean };
+type OtherDone = {
+  clientId: string;
+  name: string;
+  created: number;
+  unconfirmed: number;
+  refused: Array<{ text: string; where: string; message: string }>;
+  error: string | null;
+  unknown?: boolean;
+};
 
 type SendState =
   | { kind: "idle" }
@@ -697,14 +733,28 @@ function SendPanel({
   // A word is always a phrase negative; a term uses the chosen match type.
   const matchOf = (s: Selected): NegativeMatchType => (s.kind === "word" ? "PHRASE" : match);
   const items: NegativeRequestItem[] = selected.map((s) => ({ text: s.text, matchType: matchOf(s), campaignIds: s.campaignIds, adGroupIds: s.adGroupIds }));
+  // Words and Performance Max terms have no ad group to go to; if that was
+  // chosen before one was ticked, they go to the campaign and the buttons
+  // show it.
+  const destKind: DestKind = dest === "ad_group" && (hasWords || channel !== "search") ? "campaign" : dest;
   const destination: NegativeDestination | null =
-    dest === "list" ? (listId ? { kind: "list", sharedSetId: listId } : null) : { kind: dest };
+    destKind === "list" ? (listId ? { kind: "list", sharedSetId: listId } : null) : { kind: destKind };
+
+  // Anything that changes what would be sent makes an earlier check stale.
+  const selectionKey = selected.map((x) => `${x.key}|${x.campaignIds.join(",")}`).join("\n");
+  useEffect(() => {
+    setState((st) => (st.kind === "checked" || st.kind === "error" ? { kind: "idle" } : st));
+  }, [selectionKey]);
 
   // The other accounts the selected terms also ran in. A term is added
-  // there only where it is still open and brought no lead in that account.
-  const { otherBatches, otherLeads } = useMemo(() => {
+  // there only where it is still open, brought no lead in that account and
+  // isn't one of that account's own keywords — and always as an EXACT
+  // negative: this page can't see what else a phrase or broad negative
+  // would block over there, and exact blocks that one search only.
+  const { otherBatches, otherLeads, otherKeywords } = useMemo(() => {
     const byClient = new Map<string, OtherBatch>();
     const leads: Array<{ term: string; name: string }> = [];
+    const keywords: Array<{ term: string; name: string }> = [];
     for (const s of selected) {
       if (s.kind !== "term") continue;
       for (const o of others[s.text] ?? []) {
@@ -712,14 +762,18 @@ function SendPanel({
           leads.push({ term: s.text, name: o.name });
           continue;
         }
+        if (o.isKeyword) {
+          keywords.push({ term: s.text, name: o.name });
+          continue;
+        }
         if (o.openCost <= 0 || o.campaignIds.length === 0) continue;
         const b = byClient.get(o.clientId) ?? { clientId: o.clientId, name: o.name, items: [] };
-        b.items.push({ text: s.text, matchType: match, campaignIds: o.campaignIds, adGroupIds: [] });
+        b.items.push({ text: s.text, matchType: "EXACT", campaignIds: o.campaignIds, adGroupIds: [] });
         byClient.set(o.clientId, b);
       }
     }
-    return { otherBatches: [...byClient.values()].sort((a, b) => a.name.localeCompare(b.name)), otherLeads: leads };
-  }, [selected, others, match]);
+    return { otherBatches: [...byClient.values()].sort((a, b) => a.name.localeCompare(b.name)), otherLeads: leads, otherKeywords: keywords };
+  }, [selected, others]);
   const otherTermCount = otherBatches.reduce((n, b) => n + b.items.length, 0);
 
   // Would any of these also block a term that brought a lead?
@@ -780,12 +834,27 @@ function SendPanel({
   };
 
   const create = async (c: NegativesCheck, otherChecks: OtherCheck[]) => {
-    if (!destination || !c.fingerprint) return;
+    if (!destination) return;
     setState({ kind: "creating", check: c, others: otherChecks });
     try {
-      const r = await post({ action: "create", items, destination, fingerprint: c.fingerprint });
-      const result = r.json?.result as NegativesResult | undefined;
-      if (!result) throw new Error(r.json?.error ?? "No answer from the server — check Google Ads before trying again.");
+      // Nothing to add in this account (all already negatives) but something
+      // in another: this account is skipped, not sent.
+      let result: NegativesResult = { ok: true, created: [], refused: [], skipped: c.skipped, unconfirmed: [] };
+      if (c.ready && c.fingerprint) {
+        const r = await post({ action: "create", items, destination, fingerprint: c.fingerprint });
+        const got = r.json?.result as NegativesResult | undefined;
+        if (!got) {
+          // An error the server put into words came before anything was
+          // sent to Google; no readable answer at all means it isn't known.
+          setState(
+            typeof r.json?.error === "string"
+              ? { kind: "error", message: `${r.json.error} Nothing was added.` }
+              : { kind: "error", unknown: true, message: "No answer from the server — check Google Ads before trying again." },
+          );
+          return;
+        }
+        result = got;
+      }
       if (!result.ok) {
         setState({ kind: "error", message: result.error, unknown: result.unknown });
         return;
@@ -798,14 +867,22 @@ function SendPanel({
         try {
           const or = await post({ action: "create", items: o.items, destination: { kind: "campaign" }, fingerprint: o.check.fingerprint }, o.clientId);
           const res = or.json?.result as NegativesResult | undefined;
-          if (!res) throw new Error(or.json?.error ?? "No answer from the server.");
+          const base = { clientId: o.clientId, name: o.name, created: 0, unconfirmed: 0, refused: [] };
+          if (!res) {
+            done.push(
+              typeof or.json?.error === "string"
+                ? { ...base, error: `${or.json.error} Nothing was added.` }
+                : { ...base, unknown: true, error: "No answer from the server — check Google Ads for that account." },
+            );
+            continue;
+          }
           done.push(
             res.ok
-              ? { name: o.name, created: res.created.length, refused: res.refused, error: null }
-              : { name: o.name, created: 0, refused: [], error: res.error, unknown: res.unknown },
+              ? { ...base, created: res.created.length, unconfirmed: res.unconfirmed.length, refused: res.refused, error: null }
+              : { ...base, error: res.error, unknown: res.unknown },
           );
         } catch (e) {
-          done.push({ name: o.name, created: 0, refused: [], unknown: true, error: e instanceof Error ? e.message : "No answer — check Google Ads for that account." });
+          done.push({ clientId: o.clientId, name: o.name, created: 0, unconfirmed: 0, refused: [], unknown: true, error: e instanceof Error ? e.message : "No answer — check Google Ads for that account." });
         }
       }
       setState({ kind: "done", result, others: done });
@@ -819,10 +896,22 @@ function SendPanel({
     const r = state.result;
     return (
       <div className="sticky bottom-4 z-10 space-y-3 rounded-lg border bg-card p-4 shadow-lg">
-        <Banner tone="success" title={`Added ${r.created.length} negative keyword${r.created.length === 1 ? "" : "s"} in Google Ads`}>
-          They take effect right away. The list above now shows those terms as blocked. Added one by mistake? “Negatives added from here”
-          further down this page can undo any of them.
-        </Banner>
+        {r.created.length > 0 ? (
+          <Banner tone="success" title={`Added ${r.created.length} negative keyword${r.created.length === 1 ? "" : "s"} in Google Ads`}>
+            They take effect right away, and the searches they block now show as blocked above. Added one by mistake? “Negatives added from
+            here” further down this page can undo any of them.
+          </Banner>
+        ) : (
+          <Banner tone="info" title="Nothing was added in this account">
+            {r.refused.length > 0 || r.unconfirmed.length > 0 ? "See below." : "Everything selected was already a negative here."}
+          </Banner>
+        )}
+        {r.unconfirmed.length > 0 && (
+          <Banner tone="error" title={`${r.unconfirmed.length} not confirmed — check Google Ads`}>
+            Google neither confirmed nor refused these, so it isn&apos;t known whether they were added.
+            <LineList lines={r.unconfirmed.map((x) => `${x.text} (${x.matchType.toLowerCase()}) → ${x.where}`)} />
+          </Banner>
+        )}
         {r.refused.length > 0 && (
           <Banner tone="warning" title={`Google refused ${r.refused.length} — not added`}>
             <LineList lines={r.refused.map((x) => `${x.text} (${x.matchType.toLowerCase()}) → ${x.where}: ${x.message}`)} />
@@ -831,14 +920,24 @@ function SendPanel({
         {r.skipped.length > 0 && <p className="text-xs text-muted-foreground">{r.skipped.length} left out because they were already negatives there.</p>}
         {state.others.map((o) =>
           o.error ? (
-            <Banner key={o.name} tone="error" title={`${o.name}: ${o.unknown ? "not confirmed — check Google Ads" : "not added"}`}>
+            <Banner key={o.clientId} tone="error" title={`${o.name}: ${o.unknown ? "not confirmed — check Google Ads" : "not added"}`}>
               {o.error}
             </Banner>
           ) : (
-            <Banner key={o.name} tone={o.refused.length > 0 ? "warning" : "success"} title={`${o.name}: added ${o.created}${o.refused.length > 0 ? `, Google refused ${o.refused.length}` : ""}`}>
+            <Banner
+              key={o.clientId}
+              tone={o.unconfirmed > 0 ? "error" : o.refused.length > 0 || o.created === 0 ? "warning" : "success"}
+              title={`${o.name}: added ${o.created}${o.refused.length > 0 ? `, Google refused ${o.refused.length}` : ""}${o.unconfirmed > 0 ? `, ${o.unconfirmed} not confirmed — check Google Ads` : ""}`}
+            >
               {o.refused.length > 0 && <LineList lines={o.refused.map((x) => `${x.text} → ${x.where}: ${x.message}`)} />}
             </Banner>
           ),
+        )}
+        {state.others.some((o) => o.created > 0) && (
+          <p className="text-xs text-muted-foreground">
+            To undo one added in another account, open that account&apos;s search terms page — each account keeps its own “Negatives added from
+            here”.
+          </p>
         )}
         <Button
           type="button"
@@ -886,7 +985,7 @@ function SendPanel({
           <h3 className="font-display text-base font-semibold">Add {selected.length} as negative keywords</h3>
           <p className="text-xs text-muted-foreground">
             This only adds negative keywords — nothing else in the account is touched. Google checks them first, nothing is added until you
-            confirm, and anything added here can be undone from this page.
+            confirm, and anything added can be undone afterwards.
           </p>
         </div>
         <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)} disabled={busy}>
@@ -954,7 +1053,7 @@ function SendPanel({
               key={d.key}
               type="button"
               role="radio"
-              aria-checked={dest === d.key}
+              aria-checked={destKind === d.key}
               disabled={busy}
               onClick={() => {
                 setDest(d.key);
@@ -963,7 +1062,7 @@ function SendPanel({
               }}
               className={cn(
                 "rounded-lg border px-3 py-2 text-left disabled:opacity-50",
-                dest === d.key ? "border-brand bg-brand/10" : "border-border bg-card hover:border-foreground/40",
+                destKind === d.key ? "border-brand bg-brand/10" : "border-border bg-card hover:border-foreground/40",
               )}
             >
               <div className="text-sm font-medium">{d.label}</div>
@@ -971,7 +1070,7 @@ function SendPanel({
             </button>
           ))}
         </div>
-        {dest === "list" && (
+        {destKind === "list" && (
           <div className="mt-2">
             {listsError ? (
               <Banner tone="error" title="Couldn't read the account's negative lists">
@@ -1014,7 +1113,7 @@ function SendPanel({
         )}
       </div>
 
-      {channel === "search" && (otherBatches.length > 0 || otherLeads.length > 0) && (
+      {channel === "search" && (otherBatches.length > 0 || otherLeads.length > 0 || otherKeywords.length > 0) && (
         <div className="rounded-lg border p-3">
           {otherBatches.length > 0 ? (
             <label className="flex cursor-pointer items-start gap-2 text-sm">
@@ -1033,13 +1132,21 @@ function SendPanel({
                   Also add in {otherBatches.length} other account{otherBatches.length === 1 ? "" : "s"} where {otherTermCount === 1 ? "this term" : "these terms"} ran
                 </span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {otherBatches.map((b) => `${b.name} (${b.items.length})`).join(" · ")}. Each term goes on the campaign it ran in there, with the
-                  match type above — every account has its own lists, so a list can&apos;t be shared. Each account is checked with Google separately.
+                  {otherBatches.map((b) => `${b.name} (${b.items.length})`).join(" · ")}. Each term goes on the campaign it ran in there, always as
+                  an exact negative — it blocks that one search and nothing else, whatever match type is chosen above. Each account is checked
+                  with Google separately. Words are never added in other accounts.
                 </span>
               </span>
             </label>
           ) : (
             <p className="text-xs text-muted-foreground">These terms also ran in other accounts, but nowhere they can be added.</p>
+          )}
+          {otherKeywords.length > 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Left out of other accounts because it is one of their own keywords:{" "}
+              {otherKeywords.slice(0, 6).map((l) => `“${l.term}” in ${l.name}`).join("; ")}
+              {otherKeywords.length > 6 ? ` and ${otherKeywords.length - 6} more` : ""}.
+            </p>
           )}
           {otherLeads.length > 0 && (
             <p className="mt-2 text-xs text-amber-800 dark:text-amber-400">
@@ -1086,7 +1193,7 @@ function SendPanel({
             </Banner>
           )}
           {checked.refused.length > 0 && (
-            <Banner tone="warning" title={`Google refuses ${checked.refused.length} — they'll be left out`}>
+            <Banner tone="warning" title={`Google refuses ${checked.refused.length} — they won't be added`}>
               <LineList lines={checked.refused.map((x) => `${x.text} → ${x.where}: ${x.message}`)} />
             </Banner>
           )}
@@ -1116,11 +1223,12 @@ function SendPanel({
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         {busy && <ThinkingShimmer>{state.kind === "checking" ? "Checking with Google…" : "Adding in Google Ads…"}</ThinkingShimmer>}
-        {checked && checked.ready ? (
+        {checked && (checked.ready || otherReady > 0) ? (
           <Button type="button" disabled={busy} onClick={() => void create(checked, checkedOthers)}>
             <ShieldCheck className="mr-1.5 h-4 w-4" />
-            Add {checked.willCreate.length + otherReady} negative keyword{checked.willCreate.length + otherReady === 1 ? "" : "s"}
-            {otherReady > 0 ? ` across ${1 + checkedOthers.filter((o) => o.check?.ready).length} accounts` : ""}
+            Add {(checked.ready ? checked.willCreate.length : 0) + otherReady} negative keyword
+            {(checked.ready ? checked.willCreate.length : 0) + otherReady === 1 ? "" : "s"}
+            {otherReady > 0 ? ` across ${(checked.ready ? 1 : 0) + checkedOthers.filter((o) => o.check?.ready).length} account${(checked.ready ? 1 : 0) + checkedOthers.filter((o) => o.check?.ready).length === 1 ? "" : "s"}` : ""}
           </Button>
         ) : (
           <Button type="button" disabled={busy || !destination} onClick={() => void check()}>

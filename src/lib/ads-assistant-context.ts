@@ -6,6 +6,7 @@ import { getMorningBrief } from "./queries-ads-morning-brief";
 import { getAccountHealthOverview } from "./queries-ads-health";
 import { getCallQualityByClientReport, type CallQualityByClientReport } from "./queries-call-quality";
 import { enumLabel } from "./google-ads-format";
+import { REVIEW_RULES } from "./ads-search-term-review";
 
 // The data the Google Ads assistant (the chat on /ads/*) answers from: a
 // compact, plain-text snapshot of every PPC account built from stored data
@@ -188,7 +189,7 @@ export async function buildAssistantContext(through: string): Promise<AssistantC
         signed7,
         signed30: Number(c?.signed30 ?? 0),
         // Counts toward "spend with no lead": nothing came of it this week.
-        dead7: leads7 === 0 && signed7 === 0,
+        dead7: leads7 < REVIEW_RULES.leadEpsilon && signed7 === 0,
       };
     }),
   );

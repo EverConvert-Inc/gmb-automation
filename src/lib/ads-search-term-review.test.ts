@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildReviewTerms,
   intentOf,
+  termLeadBucket,
   keywordRollup,
   ownKeywordWords,
   REVIEW_RULES,
@@ -233,5 +234,91 @@ describe("rollups", () => {
     expect(k.noLeadTerms).toBe(3);
     expect(k.noLeadCost).toBe(28);
     expect(k.closeVariantCost).toBe(19);
+  });
+});
+
+describe("intentOf — searches that look off but are clients", () => {
+  it("a free consultation is not legal aid", () => {
+    expect(intentOf("free lawyer consultation")).toBeNull();
+    expect(intentOf("free attorney consultation near me")).toBeNull();
+    expect(intentOf("free legal consultation car accident")).toBeNull();
+    expect(intentOf("free legal advice")).toBe("free");
+  });
+  it("'job' and 'hiring' alone are not job hunting", () => {
+    expect(intentOf("on the job injury lawyer")).toBeNull();
+    expect(intentOf("job injury attorney")).toBeNull();
+    expect(intentOf("hiring a personal injury lawyer")).toBeNull();
+    expect(intentOf("career ending injury lawyer")).toBeNull();
+    expect(intentOf("personal injury paralegal jobs")).toBe("jobs");
+    expect(intentOf("law firms now hiring")).toBe("jobs");
+    expect(intentOf("personal injury attorney salary")).toBe("jobs");
+  });
+  it("someone hurt is a client whatever other kind of law the words name", () => {
+    expect(intentOf("dui accident lawyer")).toBeNull();
+    expect(intentOf("hit by drunk driver dui victim attorney")).toBeNull();
+    expect(intentOf("landlord negligence injury lawyer")).toBeNull();
+    expect(intentOf("wrongful death probate attorney")).toBeNull();
+    expect(intentOf("dui lawyer near me")).toBe("other_law");
+    expect(intentOf("divorce attorney")).toBe("other_law");
+  });
+  it("a rule built from words the account bids on says nothing about that account", () => {
+    const own = new Set(["dui", "lawyer", "atlanta"]);
+    expect(intentOf("dui lawyer near me", own)).toBeNull();
+    expect(intentOf("divorce attorney", own)).toBe("other_law");
+    const [t] = buildReviewTerms(
+      [row({ searchTerm: "best dui lawyer", keywordText: "dui lawyer", clicks: 1, cost: 5 })],
+      [],
+      new Map(),
+      { through: THROUGH, costPerLead: null },
+    );
+    expect(t.intent).toBeNull();
+  });
+});
+
+describe("buildReviewTerms — audit fixes", () => {
+  it("judges a partly blocked term on its open clicks only", () => {
+    const [t] = buildReviewTerms(
+      [
+        row({ searchTerm: "x y", campaignId: "c1", adGroupId: "g1", clicks: 5, cost: 500, blockedBy: '"x" phrase' }),
+        row({ searchTerm: "x y", campaignId: "c2", adGroupId: "g2", clicks: 1, cost: 5 }),
+      ],
+      [],
+      new Map(),
+      { through: THROUGH, costPerLead: null },
+    );
+    expect(t.openClicks).toBe(1);
+    expect(t.verdict).toBe("hold");
+    const s = summarize([t]);
+    expect(s.hold.cost).toBe(5);
+    expect(s.blocked.cost).toBe(500);
+  });
+  it("rounding drift between term rows and action rows is not a lead", () => {
+    const [t] = buildReviewTerms(
+      [row({ clicks: 4, cost: 80, conversions: 0.17 }), row({ keywordText: "other kw", clicks: 1, cost: 10, conversions: 0.17 })],
+      [{ searchTerm: "car accident lawyer", bucket: "taps", conversions: 0.33, allConversions: 0.33 } as TermConversionRow],
+      new Map(),
+      { through: THROUGH, costPerLead: null },
+    );
+    expect(t.unsplit).toBe(0);
+    expect(t.verdict).toBe("review");
+  });
+});
+
+describe("termLeadBucket", () => {
+  it("keeps bucketFor's answer for calls, forms, taps, signed and qualified", () => {
+    expect(termLeadBucket({ type: "AD_CALL", category: "PHONE_CALL_LEAD" })).toBe("calls");
+    expect(termLeadBucket({ type: "GOOGLE_HOSTED", category: "CONTACT", name: "Clicks to call" })).toBe("taps");
+    expect(termLeadBucket({ type: "UPLOAD_CLICKS", category: "CONVERTED_LEAD", name: "CallRail - Signed" })).toBe("signed");
+  });
+  it("counts a message, a Google lead form and an imported lead as a lead", () => {
+    expect(termLeadBucket({ type: "", category: "MESSAGE_LEAD", name: "Conversation started" })).toBe("forms");
+    expect(termLeadBucket({ type: "LEAD_FORM_SUBMIT", category: "SUBMIT_LEAD_FORM", origin: "GOOGLE_HOSTED" })).toBe("forms");
+    expect(termLeadBucket({ type: "UPLOAD_CLICKS", category: "IMPORTED_LEAD", name: "Opportunity" })).toBe("forms");
+  });
+  it("leaves directions, page views, engagements and repeat calls as not a lead", () => {
+    expect(termLeadBucket({ type: "GOOGLE_HOSTED", category: "GET_DIRECTIONS", name: "Local actions - Directions" })).toBe("other");
+    expect(termLeadBucket({ type: "GOOGLE_HOSTED", category: "ENGAGEMENT" })).toBe("other");
+    expect(termLeadBucket({ type: "GOOGLE_HOSTED", category: "PAGE_VIEW" })).toBe("other");
+    expect(termLeadBucket({ type: "UPLOAD_CLICKS", category: "IMPORTED_LEAD", name: "Repeat Phone Call" })).toBe("other");
   });
 });

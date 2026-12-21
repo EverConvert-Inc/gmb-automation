@@ -116,3 +116,13 @@ describe("compareAccount", () => {
     expect(rows.map((x) => x.status)).toEqual(["no_data", "no_data", "no_data"]);
   });
 });
+
+describe("bucketFor — checked against stored actions (Dec 2026)", () => {
+  it("a call from an ad is a call even when filed under Contact", () => {
+    expect(bucketFor({ type: "AD_CALL", category: "CONTACT", name: "Calls from ads (1)", origin: "CALL_FROM_ADS" })).toBe("calls");
+  });
+  it("a click_to_call event is a tap even when filed as a phone call lead", () => {
+    expect(bucketFor({ type: "GOOGLE_ANALYTICS_4_CUSTOM", category: "PHONE_CALL_LEAD", name: "example.com (web) click_to_call", origin: "WEBSITE" })).toBe("taps");
+    expect(bucketFor({ type: "", category: "PHONE_CALL_LEAD", name: "Business profile - Tracked call" })).toBe("calls");
+  });
+});

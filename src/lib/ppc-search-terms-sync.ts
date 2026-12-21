@@ -217,6 +217,7 @@ export async function syncSearchTermsForClient(
         return { value: null, warning };
       }
     };
+    const pullStartedAt = new Date();
     const [keywordRaw, searchTermRaw, campaignRaw, conversionRaw, negativesPull, pmaxPull] = await Promise.all([
       pullKeywordDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
       pullSearchTermDaily(refreshToken, client.googleAdsCustomerId, opts.fromDate, opts.toDate, client.googleAdsLoginCustomerId),
@@ -400,7 +401,21 @@ export async function syncSearchTermsForClient(
 
       // Last: the account's negatives as they are now, then every stored
       // term (these new rows and the older ones) re-stamped against them.
-      if (negativesPull.value) await replaceNegatives(tx, ppcClientId, negativesPull.value);
+      // Negatives added or undone from the app since the pull began are not
+      // in what was pulled; replacing the stored copy with it would show
+      // those terms as open (or still blocked) until the next run. Keep the
+      // stored copy this time — the app's own writes keep it current.
+      if (negativesPull.value) {
+        const since = new Date(pullStartedAt.getTime() - 60_000).toISOString();
+        const changed = await tx.execute(sql`
+          select 1 from ppc_negative_keyword_sends s
+          where s.ppc_client_id = ${ppcClientId}
+            and (s.created_at >= ${since}::timestamptz
+              or exists (select 1 from jsonb_array_elements(s.result -> 'created') e where (e ->> 'undoneAt') >= ${since}))
+          limit 1`);
+        const negativesStale = (Array.isArray(changed) ? changed : ((changed as { rows?: unknown[] }).rows ?? [])).length > 0;
+        if (!negativesStale) await replaceNegatives(tx, ppcClientId, negativesPull.value);
+      }
       await recomputeBlocked(tx, ppcClientId);
     });
 

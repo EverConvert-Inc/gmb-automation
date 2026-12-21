@@ -72,7 +72,7 @@ export async function getMorningBrief(through: string): Promise<MorningBrief> {
       .groupBy(ppcAdsDaily.ppcClientId, ppcCampaigns.id, ppcCampaigns.name, ppcCampaigns.advertisingChannelType),
     // Terms with no lead this week and open spend over the floor (blocked
     // terms and phone-tap "conversions" are handled in the shared query).
-    noLeadSearchTerms(from7, through).then((rows) => rows.filter((r) => r.costMicros >= TERM_FLOOR_MICROS)),
+    noLeadSearchTerms(from7, through, { leadsFrom: from30 }).then((rows) => rows.filter((r) => r.costMicros >= TERM_FLOOR_MICROS)),
     // Coverage markers: one per synced date per client.
     db
       .select({ clientId: ppcSearchCampaignsDaily.ppcClientId, days: sql<string>`count(distinct ${ppcSearchCampaignsDaily.date})` })

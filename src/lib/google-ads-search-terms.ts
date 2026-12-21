@@ -14,7 +14,8 @@
 //     ad_group_criterion and shared lists (shared_criterion, attached to
 //     campaigns through campaign_shared_set or to the whole account).
 
-import { bucketFor, type Bucket } from "./ads-reconciliation-auto";
+import type { Bucket } from "./ads-reconciliation-auto";
+import { termLeadBucket } from "./ads-search-term-review";
 import type { Negative, NegativeMatchType } from "./ads-negative-match";
 import { restSearch } from "./google-ads-rest";
 
@@ -81,7 +82,7 @@ function toConversionRows(rows: Row[], actions: Row[], view: "searchTermView" | 
       actionType,
       actionCategory,
       actionOrigin,
-      bucket: bucketFor({ type: actionType, category: actionCategory, name: actionName, origin: actionOrigin }),
+      bucket: termLeadBucket({ type: actionType, category: actionCategory, name: actionName, origin: actionOrigin }),
       conversions,
       allConversions,
     };
@@ -142,7 +143,7 @@ export async function pullAccountNegatives(creds: RestCreds): Promise<AccountNeg
       `SELECT campaign.id, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type
        FROM campaign_criterion
        WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD'
-         AND campaign.status != 'REMOVED'`,
+         AND campaign_criterion.status != 'REMOVED' AND campaign.status != 'REMOVED'`,
     ),
     search(
       creds,

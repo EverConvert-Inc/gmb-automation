@@ -50,6 +50,8 @@ const SIGNED_NAME = /\b(signed|retain(ed|er)?|hired|new case)\b/i;
 const QUALIFIED_NAME = /\bqualified\b/i;
 const REPEAT_NAME = /\brepeat\b/i;
 const TAP_NAME = /\b(tap|click|tel)\b/i;
+// "click_to_call", "Click To Call" — a GA4 or page event on the phone link.
+const CLICK_TO_CALL_NAME = /click[\s_-]*to[\s_-]*call/i;
 const CALL_NAME = /\bcalls?\b/i;
 const FORM_NAME = /\b(form|submi\w*)\b/i;
 
@@ -66,10 +68,14 @@ export function bucketFor(a: Pick<AuditActionInput, "type" | "category"> & { nam
     if (FORM_NAME.test(name) || c === "SUBMIT_LEAD_FORM") return "forms";
     return "other";
   }
-  if (t === "CLICK_TO_CALL" || /CLICKS_TO_CALL/.test(t) || c === "CONTACT") return "taps";
-  if (t === "AD_CALL" || t === "WEBSITE_CALL" || t === "SMART_CAMPAIGN_TRACKED_CALLS" || c === "PHONE_CALL_LEAD") {
-    return "calls";
-  }
+  // A call Google itself placed and timed is a call whatever category the
+  // account filed it under (live: an AD_CALL "Calls from ads" action set to
+  // category CONTACT was being read as taps).
+  if (t === "AD_CALL" || t === "WEBSITE_CALL" || t === "SMART_CAMPAIGN_TRACKED_CALLS") return "calls";
+  // …and a click on a phone link is a tap whatever category it was given
+  // (live: GA4 "click_to_call" events filed as PHONE_CALL_LEAD).
+  if (t === "CLICK_TO_CALL" || /CLICKS_TO_CALL/.test(t) || c === "CONTACT" || CLICK_TO_CALL_NAME.test(name)) return "taps";
+  if (c === "PHONE_CALL_LEAD") return "calls";
   const formish =
     c === "SUBMIT_LEAD_FORM" || c === "BOOK_APPOINTMENT" || c === "REQUEST_QUOTE" || c === "SIGNUP" || t === "LEAD_FORM_SUBMIT" || /GENERATE_LEAD/.test(t);
   if (formish) return a.origin === "GOOGLE_HOSTED" || t === "LEAD_FORM_SUBMIT" ? "other" : "forms";

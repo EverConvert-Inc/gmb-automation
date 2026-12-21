@@ -57,8 +57,8 @@ export function NegativeHistory({ clientId, batches }: { clientId: string; batch
   return (
     <SectionCard icon={<History className="h-4 w-4" />} title="Negatives added from here" eyebrow="Undo any of them">
       <p className="mb-3 text-xs text-muted-foreground">
-        Every batch added from this page. Undo removes that negative keyword in Google Ads, so the search can match again. It only ever removes
-        negatives added here — ones made in Google Ads are never touched.
+        The last 20 batches added to this account from the app. Undo removes that negative keyword in Google Ads, so the search can match
+        again. It only ever removes negatives the app added — ones made in Google Ads are never touched.
       </p>
       <div className="divide-y rounded-md border">
         {batches.map((b) => {
@@ -161,7 +161,7 @@ export function NegativeHistory({ clientId, batches }: { clientId: string; batch
                           type="button"
                           disabled={busy}
                           className="font-medium underline disabled:opacity-50"
-                          onClick={() => setPending({ batchId: b.id, resourceNames: [i.resourceName!], label: `“${i.text}”` })}
+                          onClick={() => setPending({ batchId: b.id, resourceNames: [i.resourceName!], label: `“${i.text}” (${i.where})` })}
                         >
                           Undo
                         </button>

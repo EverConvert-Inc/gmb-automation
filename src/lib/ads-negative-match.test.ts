@@ -37,7 +37,7 @@ describe("negativeMatches — Google's negative match rules", () => {
     expect(negativeMatches(w("legal aid"), "BROAD", w("aid for legal problems"))).toBe(true);
     expect(negativeMatches(w("legal aid"), "BROAD", w("legal help"))).toBe(false);
   });
-  it("never matches close variants, plurals or misspellings", () => {
+  it("doesn't match plurals or other close variants (nor misspellings — Google blocks those, this can't know them)", () => {
     expect(negativeMatches(w("lawyer"), "BROAD", w("lawyers near me"))).toBe(false);
     expect(negativeMatches(w("geico"), "PHRASE", w("gieco claims"))).toBe(false);
   });
@@ -90,5 +90,20 @@ describe("wouldBlock", () => {
   it("warns when a phrase negative would catch a converting term", () => {
     expect(wouldBlock("lawyer", "PHRASE", "car accident lawyer atlanta")).toBe(true);
     expect(wouldBlock("car accident lawyer", "EXACT", "car accident lawyer atlanta")).toBe(false);
+  });
+});
+
+describe("audit fixes", () => {
+  it("looks at the first 16 words of a search only, like Google", () => {
+    const long = "a b c d e f g h i j k l m n o p q free";
+    expect(wouldBlock("free", "BROAD", long)).toBe(false);
+    expect(wouldBlock("free", "PHRASE", long)).toBe(false);
+    expect(wouldBlock("p", "BROAD", long)).toBe(true); // the 16th word
+  });
+  it("punctuation at a word's edge is not part of the word", () => {
+    expect(termWords("slip - fall lawyer")).toEqual(["slip", "fall", "lawyer"]);
+    expect(termWords("'personal injury'")).toEqual(["personal", "injury"]);
+    expect(termWords("women's t-shirt")).toEqual(["women's", "t-shirt"]);
+    expect(wouldBlock("slip fall", "PHRASE", "slip - fall lawyer")).toBe(true);
   });
 });

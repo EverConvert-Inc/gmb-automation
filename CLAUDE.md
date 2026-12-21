@@ -290,9 +290,12 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   Performance Max terms (`ppc_pmax_search_terms_daily`, kept apart from the Search-only tables; their
   conversion rows share the conversions table with an empty `ad_group_id`). A **lead** is a counted
   conversion in the call/form/signed/qualified buckets (`bucketFor`) or a Signed/Qualified upload even
-  when uncounted — never a phone tap. **Blocked** is `blocked_by` (stamped on every stored term by
+  when uncounted — never a phone tap. The stored bucket is `termLeadBucket`, not bare `bucketFor`: a message,
+  Google lead form or imported lead is a lead here though CallRail can't see it. A term that is the account's
+  own keyword (status ADDED) is never offered as a negative, in its own account or another. **Blocked** is `blocked_by` (stamped on every stored term by
   `recomputeBlocked` from the stored negatives, using Google's negative match rules in
-  `ads-negative-match.ts` — no close variants) or Google's own `status` EXCLUDED. The /ads overview's
+  `ads-negative-match.ts` — no close variants, first 16 words only; Google also blocks misspellings of a
+  negative, which this can't reproduce, so such a term reads as open) or Google's own `status` EXCLUDED. The /ads overview's
   wasted spend and the brief's negative suggestions read the same definition
   (`queries-search-term-waste.ts`). Conversions synced before the split existed count as leads, never as
   waste.
@@ -302,8 +305,9 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   fingerprinted request, `partialFailure` on, every batch logged in `ppc_negative_keyword_sends`. Shared
   lists owned by a manager account are refused by Google from the client account (checked live) — the
   panel finds out with a `validateOnly` probe and never offers them.
-  A term can also be added in the other clients' accounts it ran in (campaign level, each account
-  checked and created separately). **Undo** is the one removal the app can make: each batch records
+  A term can also be added in the other clients' accounts it ran in (campaign level, always EXACT, each
+  account checked and created separately). A negative counts as created/removed only when Google returned
+  its resource name; a 5xx/timeout is "not known", never "nothing happened". **Undo** is the one removal the app can make: each batch records
   the resource name Google returned for every negative it created, and `undoNegatives` removes only
   those (`buildRemoveOps`), after reading each live to confirm it is still the keyword that was added.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
