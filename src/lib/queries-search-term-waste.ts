@@ -41,15 +41,15 @@ export async function noLeadSearchTerms(from: string, through: string): Promise<
     with t as (
       select ppc_client_id, search_term,
              sum(conversions) as conversions,
-             sum(cost_micros) filter (where open) as cost_micros,
-             sum(cost_micros) filter (where open and date = ${through}) as cost_yesterday_micros,
-             sum(clicks) filter (where open) as clicks,
-             (array_agg(campaign_name order by cost_micros desc) filter (where open))[1] as campaign_name
+             sum(cost_micros) filter (where is_open) as cost_micros,
+             sum(cost_micros) filter (where is_open and date = ${through}) as cost_yesterday_micros,
+             sum(clicks) filter (where is_open) as clicks,
+             (array_agg(campaign_name order by cost_micros desc) filter (where is_open))[1] as campaign_name
       from (
-        select *, (blocked_by = '' and status not in ('EXCLUDED', 'ADDED_EXCLUDED')) as open
+        select *, (blocked_by = '' and status not in ('EXCLUDED', 'ADDED_EXCLUDED')) as is_open
         from ppc_search_terms_daily
         where date between ${from} and ${through}
-      ) rows
+      ) r
       group by ppc_client_id, search_term
     ),
     c as (

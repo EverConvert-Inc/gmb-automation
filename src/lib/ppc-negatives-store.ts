@@ -102,7 +102,7 @@ export async function recomputeBlocked(exec: Exec, clientId: string): Promise<nu
     if (blockedBy !== r.blockedBy) searchUpdates.push({ place: r.adGroupId, hash: r.hash, blockedBy });
   }
   for (const batch of chunk(searchUpdates, 500)) {
-    const values = sql.join(batch.map((u) => sql`(${u.place}, ${u.hash}, ${u.blockedBy})`), sql`, `);
+    const values = sql.join(batch.map((u) => sql`(${u.place}::text, ${u.hash}::text, ${u.blockedBy}::text)`), sql`, `);
     await exec.execute(sql`
       update ppc_search_terms_daily t set blocked_by = v.b
       from (values ${values}) as v(place, h, b)
@@ -126,7 +126,7 @@ export async function recomputeBlocked(exec: Exec, clientId: string): Promise<nu
     if (blockedBy !== r.blockedBy) pmaxUpdates.push({ place: r.campaignId, hash: r.hash, blockedBy });
   }
   for (const batch of chunk(pmaxUpdates, 500)) {
-    const values = sql.join(batch.map((u) => sql`(${u.place}, ${u.hash}, ${u.blockedBy})`), sql`, `);
+    const values = sql.join(batch.map((u) => sql`(${u.place}::text, ${u.hash}::text, ${u.blockedBy}::text)`), sql`, `);
     await exec.execute(sql`
       update ppc_pmax_search_terms_daily t set blocked_by = v.b
       from (values ${values}) as v(place, h, b)
