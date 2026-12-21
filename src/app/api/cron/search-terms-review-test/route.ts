@@ -43,6 +43,15 @@ export async function GET(req: Request) {
       (select j.status || coalesce(' | ' || j.error_message, '') from ppc_sync_jobs j
         where j.ppc_client_id = c.id and j.kind = 'google_ads_search_terms' order by j.created_at desc limit 1) last_job
     from ppc_clients c where c.is_active and c.google_ads_customer_id is not null order by c.name`);
+  // Every conversion action stored, with the bucket it was filed under —
+  // to check that real lead actions aren't being read as taps / other.
+  if (params.get("actions")) {
+    const actions = await db.execute(sql`
+      select x.action_name, x.action_type, x.action_category, x.action_origin, x.bucket,
+        count(distinct x.ppc_client_id)::int accounts, round(sum(x.conversions), 2) conv, round(sum(x.all_conversions), 2) all_conv
+      from ppc_search_term_conversions_daily x group by 1, 2, 3, 4, 5 order by 5, 7 desc`);
+    return NextResponse.json({ actions });
+  }
   const name = params.get("client")?.trim();
   if (!name) return NextResponse.json({ from, through, tables });
 
