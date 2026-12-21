@@ -820,7 +820,8 @@ function SendPanel({
     return (
       <div className="sticky bottom-4 z-10 space-y-3 rounded-lg border bg-card p-4 shadow-lg">
         <Banner tone="success" title={`Added ${r.created.length} negative keyword${r.created.length === 1 ? "" : "s"} in Google Ads`}>
-          They take effect right away. The list above now shows those terms as blocked.
+          They take effect right away. The list above now shows those terms as blocked. Added one by mistake? “Negatives added from here”
+          further down this page can undo any of them.
         </Banner>
         {r.refused.length > 0 && (
           <Banner tone="warning" title={`Google refused ${r.refused.length} — not added`}>
@@ -884,7 +885,8 @@ function SendPanel({
         <div>
           <h3 className="font-display text-base font-semibold">Add {selected.length} as negative keywords</h3>
           <p className="text-xs text-muted-foreground">
-            Add-only: this never changes or removes anything in the account. Google checks them first; nothing is added until you confirm.
+            This only adds negative keywords — nothing else in the account is touched. Google checks them first, nothing is added until you
+            confirm, and anything added here can be undone from this page.
           </p>
         </div>
         <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)} disabled={busy}>

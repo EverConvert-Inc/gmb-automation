@@ -17,20 +17,27 @@
 //     owned by a manager account and shared across clients are refused by
 //     Google from here (checked live), and the app never writes to them.
 //
-// Every batch is recorded in ppc_negative_keyword_sends.
+// Every batch is recorded in ppc_negative_keyword_sends, with the resource
+// name Google gave each negative it created. That record is what makes undo
+// possible and safe: undoNegatives removes only those exact negatives —
+// after reading each one live to confirm it is still the keyword the app
+// added — and nothing else in the account.
 
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db/client";
 import { oauthCredentials, ppcClients, ppcNegativeKeywordSends } from "./db/schema";
 import { decryptString } from "./crypto";
 import {
   buildNegativeOps,
+  buildRemoveOps,
+  negativeResourceKind,
   NEGATIVE_LIMITS,
   planNegatives,
   plannedToNegative,
   type KnownPlaces,
   type NegativeDestination,
+  type NegativeTarget,
   type NegativeRequestItem,
   type PlannedNegative,
   type SkippedNegative,
@@ -38,6 +45,7 @@ import {
 import { GoogleAdsRestError, errorCodeName, restAccessToken, restMutate, restSearch, type RestErrorDetail } from "./google-ads-rest";
 import { pullAccountNegatives, type RestCreds } from "./google-ads-search-terms";
 import { insertNegatives, recomputeBlocked } from "./ppc-negatives-store";
+import { termWords } from "./ads-negative-match";
 
 type Row = Record<string, Record<string, unknown> | undefined>;
 const str = (v: unknown) => (v == null ? "" : String(v));
@@ -262,6 +270,14 @@ export async function createNegatives(
   const refusedAt = errorsByOp(partialErrors(res));
   const created = d.planned.filter((_, i) => !refusedAt.has(i));
   const refused = d.planned.flatMap((p, i) => (refusedAt.has(i) ? [{ ...lineOf(p), message: refusedAt.get(i)! }] : []));
+  // The resource name Google gave each negative it created — what undo
+  // needs to remove exactly these and nothing else.
+  const recorded: RecordedNegative[] = d.planned.flatMap((p, i) => {
+    if (refusedAt.has(i)) return [];
+    const response = res.mutateOperationResponses?.[i] ?? {};
+    const resourceName = Object.values(response)[0]?.resourceName ?? null;
+    return [{ ...lineOf(p), target: p.target, resourceName, undoneAt: null }];
+  });
 
   // They exist in Google Ads now. Recording that must not turn a success
   // into an error on screen, so failures here are logged, not thrown — the
@@ -271,7 +287,7 @@ export async function createNegatives(
       ppcClientId: clientId,
       createdBy,
       requested: { destination, items },
-      result: { created: created.map(lineOf), refused, skipped: d.skipped },
+      result: { created: recorded, refused, skipped: d.skipped } satisfies SendRecord,
     });
     await db.transaction(async (tx) => {
       await insertNegatives(tx, clientId, created.map(plannedToNegative));
@@ -282,3 +298,165 @@ export async function createNegatives(
   }
   return { ok: true, created: created.map(lineOf), refused, skipped: d.skipped };
 }
+
+// ---------------------------------------------------------------------------
+// History and undo
+// ---------------------------------------------------------------------------
+
+// One negative as recorded when it was created. resourceName is null only
+// if Google's answer didn't carry one — that negative can't be undone here.
+export type RecordedNegative = NegativeLine & { target?: NegativeTarget; resourceName: string | null; undoneAt: string | null; undoneBy?: string };
+type SendRecord = { created: RecordedNegative[]; refused: unknown[]; skipped: unknown[] };
+
+export type NegativeBatch = {
+  id: string;
+  createdAt: string;
+  createdBy: string;
+  items: Array<NegativeLine & { resourceName: string | null; undoneAt: string | null }>;
+};
+
+const HISTORY_BATCHES = 20;
+
+export async function negativeHistory(clientId: string): Promise<NegativeBatch[]> {
+  const rows = await db
+    .select()
+    .from(ppcNegativeKeywordSends)
+    .where(eq(ppcNegativeKeywordSends.ppcClientId, clientId))
+    .orderBy(desc(ppcNegativeKeywordSends.createdAt))
+    .limit(HISTORY_BATCHES);
+  return rows
+    .map((r) => ({
+      id: r.id,
+      createdAt: r.createdAt.toISOString(),
+      createdBy: r.createdBy,
+      items: (((r.result as SendRecord | null)?.created ?? []) as RecordedNegative[]).map((c) => ({
+        text: c.text,
+        matchType: c.matchType,
+        where: c.where,
+        resourceName: c.resourceName ?? null,
+        undoneAt: c.undoneAt ?? null,
+      })),
+    }))
+    .filter((b) => b.items.length > 0);
+}
+
+export type UndoResult =
+  | {
+      ok: true;
+      removed: NegativeLine[];
+      // No longer in Google Ads (someone removed it there already).
+      alreadyGone: NegativeLine[];
+      // Left alone, with the reason.
+      kept: Array<NegativeLine & { message: string }>;
+    }
+  | { ok: false; error: string; unknown?: boolean };
+
+const quote = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+// Removes negatives this app added in one recorded batch: all of them, or
+// the ones named. Each is read live first; one that is gone is marked gone,
+// one that no longer matches what was added is left alone.
+export async function undoNegatives(clientId: string, sendId: string, only: string[] | null, undoneBy: string): Promise<UndoResult> {
+  const row = await db.query.ppcNegativeKeywordSends.findFirst({
+    where: and(eq(ppcNegativeKeywordSends.id, sendId), eq(ppcNegativeKeywordSends.ppcClientId, clientId)),
+  });
+  if (!row) return { ok: false, error: "That batch isn't in this account's history." };
+  const record = row.result as SendRecord;
+  const wanted = (record.created ?? []).filter((c) => c.resourceName && !c.undoneAt && (!only || only.includes(c.resourceName)));
+  if (wanted.length === 0) return { ok: false, error: "Nothing left to undo in that batch." };
+
+  const creds = await credentials(clientId);
+  const names = wanted.map((c) => c.resourceName!);
+  if (names.some((rn) => !negativeResourceKind(rn, creds.customerId))) {
+    return { ok: false, error: "That batch names something that isn't a negative keyword of this account, so nothing was removed." };
+  }
+
+  // What each of those is in Google Ads right now. A removed criterion is
+  // not returned, so "not found" below means it is already gone.
+  type Live = { resourceName?: string; negative?: boolean; keyword?: { text?: string; matchType?: string } };
+  const readLive = async (kind: string, resource: string, key: string, hasNegativeField: boolean): Promise<Live[]> => {
+    const list = names.filter((rn) => negativeResourceKind(rn, creds.customerId) === kind);
+    if (list.length === 0) return [];
+    const status = resource === "shared_criterion" ? "" : ` AND ${resource}.status != 'REMOVED'`;
+    const rows = await search(
+      creds,
+      `SELECT ${resource}.resource_name, ${resource}.keyword.text, ${resource}.keyword.match_type${hasNegativeField ? `, ${resource}.negative` : ""}
+       FROM ${resource} WHERE ${resource}.resource_name IN (${list.map(quote).join(", ")})${status}`,
+    );
+    return rows.map((r) => (r[key] ?? {}) as Live);
+  };
+  const [campaign, adGroup, shared] = await Promise.all([
+    readLive("campaignCriteria", "campaign_criterion", "campaignCriterion", true),
+    readLive("adGroupCriteria", "ad_group_criterion", "adGroupCriterion", true),
+    readLive("sharedCriteria", "shared_criterion", "sharedCriterion", false),
+  ]);
+  const live = new Map<string, Live>();
+  for (const l of [...campaign, ...adGroup, ...shared]) if (l.resourceName) live.set(l.resourceName, l);
+
+  const alreadyGone: RecordedNegative[] = [];
+  const kept: Array<NegativeLine & { message: string }> = [];
+  const toRemove: RecordedNegative[] = [];
+  for (const c of wanted) {
+    const l = live.get(c.resourceName!);
+    if (!l) {
+      alreadyGone.push(c);
+      continue;
+    }
+    const isShared = negativeResourceKind(c.resourceName!, creds.customerId) === "sharedCriteria";
+    const same =
+      termWords(str(l.keyword?.text)).join(" ") === termWords(c.text).join(" ") && str(l.keyword?.matchType) === c.matchType && (isShared || l.negative === true);
+    if (same) toRemove.push(c);
+    else kept.push({ ...lineOf2(c), message: "It no longer matches what was added here, so it was left alone." });
+  }
+
+  let removed: RecordedNegative[] = [];
+  if (toRemove.length > 0) {
+    const ops = buildRemoveOps(creds.customerId, toRemove.map((c) => c.resourceName!), new Set(names));
+    let res;
+    try {
+      res = await restMutate(creds.token, creds.customerId, ops, { validateOnly: false, loginCustomerId: creds.loginCustomerId, partialFailure: true });
+    } catch (err) {
+      if (err instanceof GoogleAdsRestError) return { ok: false, error: `Google refused the request, so nothing was removed: ${err.message}` };
+      return { ok: false, unknown: true, error: `No answer from Google (${stringifyError(err)}). They may or may not have been removed — check Google Ads before trying again.` };
+    }
+    const failedAt = errorsByOp(partialErrors(res));
+    removed = toRemove.filter((_, i) => !failedAt.has(i));
+    toRemove.forEach((c, i) => {
+      if (failedAt.has(i)) kept.push({ ...lineOf2(c), message: failedAt.get(i)! });
+    });
+  }
+
+  // Record it. As with create, the change in Google Ads has happened; a
+  // failure to record it is logged, never turned into an error on screen.
+  try {
+    const now = new Date().toISOString();
+    const done = new Set([...removed, ...alreadyGone].map((c) => c.resourceName));
+    const next: SendRecord = {
+      ...record,
+      created: record.created.map((c) => (c.resourceName && done.has(c.resourceName) ? { ...c, undoneAt: now, undoneBy } : c)),
+    };
+    await db.transaction(async (tx) => {
+      await tx.update(ppcNegativeKeywordSends).set({ result: next }).where(eq(ppcNegativeKeywordSends.id, sendId));
+      // Drop the stored copy of each (one row apiece), then re-stamp terms.
+      for (const c of [...removed, ...alreadyGone]) {
+        const t = c.target;
+        if (!t) continue;
+        await tx.execute(sql`
+          delete from ppc_negative_keywords where id = (
+            select id from ppc_negative_keywords
+            where ppc_client_id = ${clientId} and level = ${t.kind} and match_type = ${c.matchType}
+              and lower(keyword_text) = ${c.text.toLowerCase()}
+              and google_ads_campaign_id = ${t.kind === "list" ? "" : t.campaignId}
+              and ad_group_id = ${t.kind === "ad_group" ? t.adGroupId : ""}
+              and shared_set_id = ${t.kind === "list" ? t.sharedSetId : ""}
+            limit 1)`);
+      }
+      await recomputeBlocked(tx, clientId);
+    });
+  } catch (err) {
+    console.error(`[negatives] removed ${removed.length} for ${clientId} but could not record it: ${stringifyError(err)}`);
+  }
+  return { ok: true, removed: removed.map(lineOf2), alreadyGone: alreadyGone.map(lineOf2), kept };
+}
+
+const lineOf2 = (c: NegativeLine): NegativeLine => ({ text: c.text, matchType: c.matchType, where: c.where });

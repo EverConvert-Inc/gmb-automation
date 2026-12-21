@@ -4,6 +4,10 @@ import { db } from "@/lib/db/client";
 import { ppcClients } from "@/lib/db/schema";
 import { getSearchTermsReview } from "@/lib/queries-ads-dashboard";
 import { negativeDestinations } from "@/lib/google-ads-negatives";
+import { buildRemoveOps, negativeResourceKind } from "@/lib/ads-negative-ops";
+import { restAccessToken, restMutate, restSearch } from "@/lib/google-ads-rest";
+import { decryptString } from "@/lib/crypto";
+import { oauthCredentials } from "@/lib/db/schema";
 import { noLeadSearchTerms } from "@/lib/queries-search-term-waste";
 import { daysAgoIsoEastern, yesterdayIsoEastern } from "@/lib/date-utils";
 
@@ -72,8 +76,43 @@ export async function GET(req: Request) {
   } catch (e) {
     destinations = { error: e instanceof Error ? e.message : String(e) };
   }
+  // Undo, dry: read one existing negative of each kind by resource name
+  // (the read undo does before removing) and have Google validate a remove
+  // of it. validateOnly — Google checks the request and removes nothing.
+  let undoProbe: unknown;
+  try {
+    const full = await db.query.ppcClients.findFirst({ where: eq(ppcClients.id, client.id) });
+    const cred = full?.googleAdsOauthTokenId
+      ? await db.query.oauthCredentials.findFirst({ where: eq(oauthCredentials.id, full.googleAdsOauthTokenId) })
+      : null;
+    if (!full?.googleAdsCustomerId || !cred) throw new Error("not linked");
+    const token = await restAccessToken(decryptString(cred.refreshTokenEncrypted));
+    const cid = full.googleAdsCustomerId.replace(/-/g, "");
+    const q = (query: string) => restSearch(token, cid, query, full.googleAdsLoginCustomerId) as Promise<Array<Record<string, Record<string, unknown> | undefined>>>;
+    const [c1, a1] = await Promise.all([
+      q(`SELECT campaign_criterion.resource_name FROM campaign_criterion WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD' AND campaign.status != 'REMOVED' LIMIT 1`),
+      q(`SELECT ad_group_criterion.resource_name FROM ad_group_criterion WHERE ad_group_criterion.negative = TRUE AND ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.status != 'REMOVED' AND campaign.status != 'REMOVED' LIMIT 1`),
+    ]);
+    const names = [c1[0]?.campaignCriterion?.resourceName, a1[0]?.adGroupCriterion?.resourceName].filter((x): x is string => typeof x === "string");
+    const reads = await Promise.all([
+      names[0] ? q(`SELECT campaign_criterion.resource_name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type, campaign_criterion.negative FROM campaign_criterion WHERE campaign_criterion.resource_name IN ('${names[0]}') AND campaign_criterion.status != 'REMOVED'`) : [],
+      names[1] ? q(`SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ad_group_criterion.negative FROM ad_group_criterion WHERE ad_group_criterion.resource_name IN ('${names[1]}') AND ad_group_criterion.status != 'REMOVED'`) : [],
+      q(`SELECT shared_criterion.resource_name, shared_criterion.keyword.text, shared_criterion.keyword.match_type FROM shared_criterion WHERE shared_criterion.type = 'KEYWORD' AND shared_set.status = 'ENABLED' LIMIT 1`),
+    ]);
+    const ops = buildRemoveOps(cid, names, new Set(names));
+    const res = await restMutate(token, cid, ops, { validateOnly: true, loginCustomerId: full.googleAdsLoginCustomerId, partialFailure: true });
+    undoProbe = {
+      names: names.map((n) => negativeResourceKind(n, cid)),
+      liveReads: reads.map((r) => r[0] ?? null),
+      removeDryRun: { ops: ops.length, partialFailureError: res.partialFailureError ?? null, responses: res.mutateOperationResponses ?? null },
+    };
+  } catch (e) {
+    undoProbe = { error: e instanceof Error ? e.message : String(e) };
+  }
+
   return NextResponse.json({
     client: client.name,
+    undoProbe,
     channel,
     from,
     through,

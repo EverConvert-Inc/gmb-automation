@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { assertNegativesOnly, buildNegativeOps, cleanNegativeText, planNegatives, type KnownPlaces, type NegativeRequestItem } from "./ads-negative-ops";
+import {
+  assertNegativesOnly,
+  buildNegativeOps,
+  buildRemoveOps,
+  cleanNegativeText,
+  negativeResourceKind,
+  planNegatives,
+  type KnownPlaces,
+  type NegativeRequestItem,
+} from "./ads-negative-ops";
 import type { Negative } from "./ads-negative-match";
 
 const known: KnownPlaces = {
@@ -69,5 +78,37 @@ describe("buildNegativeOps", () => {
     expect(() => assertNegativesOnly([{ adGroupCriterionOperation: { create: { adGroup: "g", negative: false, keyword: kw } } }])).toThrow(/not a negative/);
     expect(() => assertNegativesOnly([{ campaignOperation: { create: { name: "x", keyword: kw } } }])).toThrow(/not a negative keyword/);
     expect(() => assertNegativesOnly([{ campaignCriterionOperation: { create: { campaign: "c", negative: true, location: {} } } }])).toThrow(/not a keyword/);
+  });
+});
+
+describe("undo — buildRemoveOps", () => {
+  const a = "customers/8010822450/campaignCriteria/11~900";
+  const b = "customers/8010822450/adGroupCriteria/21~901";
+  const c = "customers/8010822450/sharedCriteria/31~902";
+  const own = new Set([a, b, c]);
+
+  it("recognises only this account's criteria", () => {
+    expect(negativeResourceKind(a, "801-082-2450")).toBe("campaignCriteria");
+    expect(negativeResourceKind(b, "8010822450")).toBe("adGroupCriteria");
+    expect(negativeResourceKind(c, "8010822450")).toBe("sharedCriteria");
+    expect(negativeResourceKind(a, "1112223333")).toBeNull();
+    expect(negativeResourceKind("customers/8010822450/campaigns/11", "8010822450")).toBeNull();
+    expect(negativeResourceKind("customers/8010822450/campaignCriteria/11~900 ", "8010822450")).toBeNull();
+  });
+  it("builds one remove per recorded negative", () => {
+    expect(buildRemoveOps("801-082-2450", [a, b, c, a], own)).toEqual([
+      { campaignCriterionOperation: { remove: a } },
+      { adGroupCriterionOperation: { remove: b } },
+      { sharedCriterionOperation: { remove: c } },
+    ]);
+  });
+  it("refuses anything the batch didn't add", () => {
+    expect(() => buildRemoveOps("8010822450", ["customers/8010822450/campaignCriteria/11~999"], own)).toThrow(/not added by this batch/);
+  });
+  it("refuses another account's resource, or one that isn't a criterion, even if recorded", () => {
+    const other = "customers/1112223333/campaignCriteria/11~900";
+    expect(() => buildRemoveOps("8010822450", [other], new Set([other]))).toThrow(/not a negative keyword of this account/);
+    const campaign = "customers/8010822450/campaigns/11";
+    expect(() => buildRemoveOps("8010822450", [campaign], new Set([campaign]))).toThrow(/not a negative keyword of this account/);
   });
 });

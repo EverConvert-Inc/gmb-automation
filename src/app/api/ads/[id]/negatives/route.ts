@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAdsDashboardClient } from "@/lib/queries-ads-dashboard";
-import { checkNegatives, createNegatives, negativeDestinations } from "@/lib/google-ads-negatives";
+import { checkNegatives, createNegatives, negativeDestinations, undoNegatives } from "@/lib/google-ads-negatives";
 import { NEGATIVE_LIMITS } from "@/lib/ads-negative-ops";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { stringifyError } from "@/lib/leads/sync";
@@ -29,14 +29,21 @@ const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("destinations") }),
   z.object({ action: z.literal("check"), items: Items, destination: Destination }),
   z.object({ action: z.literal("create"), items: Items, destination: Destination, fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }),
+  z.object({
+    action: z.literal("undo"),
+    sendId: z.string().regex(UUID),
+    // Omitted = everything still in place from that batch.
+    resourceNames: z.array(z.string().regex(/^customers\/\d+\/(campaignCriteria|adGroupCriteria|sharedCriteria)\/\d+~\d+$/)).min(1).max(NEGATIVE_LIMITS.operations).optional(),
+  }),
 ]);
 
 // Negative keywords for one PPC client's Google Ads account, from the
 // search-terms review. "destinations" lists the shared negative lists this
 // account can add to. "check" reads the account live and has Google dry-run
 // the additions (nothing is applied). "create" adds them — only if the
-// request is exactly the one that was checked. Add-only: nothing in the
-// account is ever changed or removed. Auth rides on the normal Supabase
+// request is exactly the one that was checked. "undo" removes negatives
+// from one recorded batch — only ones this app added, never anything else.
+// Auth rides on the normal Supabase
 // middleware gate over /api/ads/*.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -60,6 +67,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       email = (await (await getSupabaseServerClient()).auth.getUser()).data.user?.email ?? "";
     } catch {
       // The middleware already required a signed-in user; the name is only for the record.
+    }
+    if (body.action === "undo") {
+      const undo = await undoNegatives(id, body.sendId, body.resourceNames ?? null, email);
+      console.log(
+        `[negatives] ${client.name}: undo ${undo.ok ? `removed ${undo.removed.length}, already gone ${undo.alreadyGone.length}, kept ${undo.kept.length}` : `failed — ${undo.error}`}`,
+      );
+      return NextResponse.json({ undo }, { status: undo.ok ? 200 : 409 });
     }
     const result = await createNegatives(id, body.items, body.destination, body.fingerprint, email);
     console.log(

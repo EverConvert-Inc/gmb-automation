@@ -302,6 +302,10 @@ counts both campaigns and PPC never reads migrated LSA as PMax. Never decode
   fingerprinted request, `partialFailure` on, every batch logged in `ppc_negative_keyword_sends`. Shared
   lists owned by a manager account are refused by Google from the client account (checked live) — the
   panel finds out with a `validateOnly` probe and never offers them.
+  A term can also be added in the other clients' accounts it ran in (campaign level, each account
+  checked and created separately). **Undo** is the one removal the app can make: each batch records
+  the resource name Google returned for every negative it created, and `undoNegatives` removes only
+  those (`buildRemoveOps`), after reading each live to confirm it is still the keyword that was added.
 - **Coverage markers**: Google returns no row for a zero-impression day, so each sync
   also writes one all-zero row per date of its window into `ppc_search_campaigns_daily`
   under campaign id `__synced__`. The stored reports count them and print no Change

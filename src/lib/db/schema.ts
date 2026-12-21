@@ -939,7 +939,9 @@ export const ppcNegativeLists = pgTable(
 
 // A record of every batch of negative keywords the app sent to Google Ads:
 // who, where to, what was asked for, and what Google created or refused.
-// Append-only.
+// result.created[] carries each negative's Google resource name, which is
+// what undo removes; an undone item gets undoneAt/undoneBy. Rows are never
+// deleted.
 export const ppcNegativeKeywordSends = pgTable(
   "ppc_negative_keyword_sends",
   {

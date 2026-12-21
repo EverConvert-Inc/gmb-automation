@@ -3,6 +3,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Ban, CircleDollarSign, EyeOff, Scale, ShieldCheck, Target } from "lucide-react";
 import { SearchTermsReview } from "@/components/ads-search-terms-review";
+import { NegativeHistory } from "@/components/ads-negative-history";
+import { negativeHistory } from "@/lib/google-ads-negatives";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatTile } from "@/components/ui/stat-tile";
 import {
@@ -91,9 +93,10 @@ export default async function SearchTermsPage({
   const through = yesterdayIsoEastern();
   const w = resolveWindow(sp, { from: daysAgoIsoEastern(30), to: through });
   const range = { from: w.from, to: w.to };
-  const [report, review] = await Promise.all([
+  const [report, review, history] = await Promise.all([
     getSearchTermsReport(id, range, w.prior),
     getSearchTermsReview(id, range, w.prior, through, channel),
+    negativeHistory(id),
   ]);
   const rec = report.reconciliation;
   const prior = report.priorReconciliation;
@@ -184,6 +187,8 @@ export default async function SearchTermsPage({
         others={review.others}
         fileStem={`search-terms-${w.from}-to-${w.to}`}
       />
+
+      <NegativeHistory clientId={client.id} batches={history} />
 
       {channel === "search" && (
       <SectionCard icon={<Scale className="h-4 w-4" />} title="Where the Search spend went" eyebrow={eyebrow}>

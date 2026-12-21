@@ -1,5 +1,10 @@
 // Turning reviewed search terms into negative-keyword operations. Pure.
 //
+// One exception to "create only", kept as narrow as it can be: undo. The
+// app may remove a negative keyword it added itself — named by the exact
+// resource name Google returned when it was created and recorded in
+// ppc_negative_keyword_sends — and nothing else (buildRemoveOps).
+//
 // The same safety rule as the campaign builder: every operation is a
 // create (assertCreateOnly) — the app can add a negative keyword and can
 // never change or remove one, or anything else in the account. A negative
@@ -164,4 +169,45 @@ export function plannedToNegative(p: PlannedNegative): Negative {
     text: p.text,
     matchType: p.matchType,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Undo — removing negatives the app itself added
+// ---------------------------------------------------------------------------
+
+const RESOURCE_KINDS = {
+  campaignCriteria: "campaignCriterionOperation",
+  adGroupCriteria: "adGroupCriterionOperation",
+  sharedCriteria: "sharedCriterionOperation",
+} as const;
+export type NegativeResourceKind = keyof typeof RESOURCE_KINDS;
+
+// "customers/123/campaignCriteria/456~789" -> "campaignCriteria", only when
+// it is a criterion of THIS account. Anything else is null.
+export function negativeResourceKind(resourceName: string, customerId: string): NegativeResourceKind | null {
+  const cid = customerId.replace(/-/g, "");
+  const m = /^customers\/(\d+)\/(campaignCriteria|adGroupCriteria|sharedCriteria)\/\d+~\d+$/.exec(resourceName);
+  return m && m[1] === cid ? (m[2] as NegativeResourceKind) : null;
+}
+
+// Remove operations for negatives the app created. `ownCreated` is the set
+// of resource names recorded for the batch being undone; a name outside it,
+// in another account, or that isn't a criterion, throws — nothing the app
+// didn't add can ever be removed from here.
+export function buildRemoveOps(customerId: string, resourceNames: string[], ownCreated: Set<string>): Op[] {
+  const ops: Op[] = [];
+  for (const rn of new Set(resourceNames)) {
+    if (!ownCreated.has(rn)) throw new Error(`${rn} was not added by this batch`);
+    const kind = negativeResourceKind(rn, customerId);
+    if (!kind) throw new Error(`${rn} is not a negative keyword of this account`);
+    ops.push({ [RESOURCE_KINDS[kind]]: { remove: rn } });
+  }
+  for (const [i, op] of ops.entries()) {
+    const kinds = Object.keys(op);
+    const body = op[kinds[0]] as Record<string, unknown>;
+    if (kinds.length !== 1 || Object.keys(body).length !== 1 || typeof body.remove !== "string") {
+      throw new Error(`Operation ${i} is not a single remove`);
+    }
+  }
+  return ops;
 }
