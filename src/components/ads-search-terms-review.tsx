@@ -17,6 +17,7 @@ import {
   MATCH_TYPE_LABEL,
   type IntentKey,
   type KeywordRollupRow,
+  type OtherAccount,
   type ReviewSummary,
   type ReviewTerm,
   type TermVerdict,
@@ -79,6 +80,7 @@ export function SearchTermsReview({
   campaigns,
   comparable,
   negativesKnown,
+  others,
   fileStem,
 }: {
   clientId: string;
@@ -91,6 +93,8 @@ export function SearchTermsReview({
   // Both windows fully synced, so a cost change means something.
   comparable: boolean;
   negativesKnown: boolean;
+  // Other clients' accounts each term also ran in, by term.
+  others: Record<string, OtherAccount[]>;
   fileStem: string;
 }) {
   const [view, setView] = useState<View>("review");
@@ -139,7 +143,10 @@ export function SearchTermsReview({
   }, [inCampaign, view, intent, query, sort]);
 
   const visible = rows.slice(0, shown);
-  const selectable = (t: ReviewTerm) => t.state !== "blocked";
+  // Not tickable: already blocked everywhere, or one of the account's own
+  // keywords (blocking a term you bid on fights the keyword — pause or
+  // change the keyword instead).
+  const selectable = (t: ReviewTerm) => t.state !== "blocked" && !t.isKeyword;
   const termItem = (t: ReviewTerm): Selected => {
     const open = t.places.filter((p) => !p.blockedBy && (!campaign || p.campaignId === campaign));
     return {
@@ -230,6 +237,15 @@ export function SearchTermsReview({
             <Banner tone="info" title="Negative keywords haven't been read for this account yet">
               Until the next sync, “Already blocked” only knows the terms Google itself marks as excluded — not the ones a negative list or a
               phrase negative covers.
+            </Banner>
+          )}
+          {summary.blockedWithLeads.terms > 0 && (
+            <Banner
+              tone="warning"
+              title={`${summary.blockedWithLeads.terms} blocked term${summary.blockedWithLeads.terms === 1 ? "" : "s"} brought a lead in this date range`}
+            >
+              A negative keyword now stops {summary.blockedWithLeads.terms === 1 ? "a search" : "searches"} that turned into a call, form or case. Open
+              “Already blocked” and sort by Leads to see which negative is doing it — removing one is done in Google Ads.
             </Banner>
           )}
           <div role="tablist" aria-label="Which terms" className="flex flex-wrap gap-1.5">
@@ -335,6 +351,7 @@ export function SearchTermsReview({
                     campaign={campaign}
                     comparable={comparable}
                     checked={selected.has(`t:${t.searchTerm}`)}
+                    others={others[t.searchTerm]}
                     onToggle={selectable(t) ? () => toggle(termItem(t)) : undefined}
                   />
                 ))}
@@ -429,6 +446,7 @@ export function SearchTermsReview({
           channel={channel}
           selected={[...selected.values()]}
           leadTerms={leadTerms}
+          others={others}
           onRemove={(key) =>
             setSelected((prev) => {
               const next = new Map(prev);
@@ -448,12 +466,14 @@ function TermRow({
   campaign,
   comparable,
   checked,
+  others,
   onToggle,
 }: {
   t: ReviewTerm;
   campaign: string;
   comparable: boolean;
   checked: boolean;
+  others?: OtherAccount[];
   onToggle?: () => void;
 }) {
   const change = comparable ? pctChange(t.cost, t.prior?.cost ?? null) : null;
@@ -470,7 +490,7 @@ function TermRow({
           checked={checked}
           disabled={!onToggle}
           onChange={onToggle}
-          title={onToggle ? undefined : "Already a negative everywhere it ran"}
+          title={onToggle ? undefined : t.isKeyword && t.state !== "blocked" ? "This is one of your own keywords — pause or change the keyword instead of blocking the term" : "Already a negative everywhere it ran"}
         />
       </td>
       <td className={cn(TD, "min-w-[16rem]")}>
@@ -507,6 +527,19 @@ function TermRow({
           {campaignNames.slice(0, 2).join(" · ")}
           {campaignNames.length > 2 ? ` · +${campaignNames.length - 2} more` : ""}
         </div>
+        {others && others.length > 0 && (
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            Also in{" "}
+            {others.slice(0, 4).map((o, i) => (
+              <span key={o.clientId}>
+                {i > 0 ? ", " : ""}
+                <span className="font-medium text-foreground/80">{o.name}</span> ({USD.format(o.cost)}
+                {o.lead ? ", brought a lead" : o.openCost === 0 ? ", blocked there" : ""})
+              </span>
+            ))}
+            {others.length > 4 ? ` and ${others.length - 4} more` : ""}
+          </div>
+        )}
       </td>
       <td className={TDR}>{INT.format(t.clicks)}</td>
       <td className={TDR}>{USD.format(t.cost)}</td>
@@ -618,12 +651,18 @@ const MATCH_CHOICES: Array<{ key: NegativeMatchType; label: string; detail: stri
 
 type DestKind = NegativeDestination["kind"];
 
+// One other client's account in a cross-account batch: the selected terms
+// that ran there, added to the campaign(s) they ran in there.
+type OtherBatch = { clientId: string; name: string; items: NegativeRequestItem[] };
+type OtherCheck = OtherBatch & { check: NegativesCheck | null; error: string | null };
+type OtherDone = { name: string; created: number; refused: Array<{ text: string; where: string; message: string }>; error: string | null; unknown?: boolean };
+
 type SendState =
   | { kind: "idle" }
   | { kind: "checking" }
-  | { kind: "checked"; check: NegativesCheck }
-  | { kind: "creating"; check: NegativesCheck }
-  | { kind: "done"; result: Extract<NegativesResult, { ok: true }> }
+  | { kind: "checked"; check: NegativesCheck; others: OtherCheck[] }
+  | { kind: "creating"; check: NegativesCheck; others: OtherCheck[] }
+  | { kind: "done"; result: Extract<NegativesResult, { ok: true }>; others: OtherDone[] }
   | { kind: "error"; message: string; unknown?: boolean };
 
 function SendPanel({
@@ -631,6 +670,7 @@ function SendPanel({
   channel,
   selected,
   leadTerms,
+  others,
   onRemove,
   onClear,
 }: {
@@ -638,6 +678,7 @@ function SendPanel({
   channel: Channel;
   selected: Selected[];
   leadTerms: ReviewTerm[];
+  others: Record<string, OtherAccount[]>;
   onRemove: (key: string) => void;
   onClear: () => void;
 }) {
@@ -649,6 +690,7 @@ function SendPanel({
   const [lists, setLists] = useState<NegativeListOption[] | null>(null);
   const [listsError, setListsError] = useState<string | null>(null);
   const [state, setState] = useState<SendState>({ kind: "idle" });
+  const [everywhere, setEverywhere] = useState(false);
 
   const hasWords = selected.some((s) => s.kind === "word");
   const cost = selected.reduce((n, s) => n + s.cost, 0);
@@ -657,6 +699,28 @@ function SendPanel({
   const items: NegativeRequestItem[] = selected.map((s) => ({ text: s.text, matchType: matchOf(s), campaignIds: s.campaignIds, adGroupIds: s.adGroupIds }));
   const destination: NegativeDestination | null =
     dest === "list" ? (listId ? { kind: "list", sharedSetId: listId } : null) : { kind: dest };
+
+  // The other accounts the selected terms also ran in. A term is added
+  // there only where it is still open and brought no lead in that account.
+  const { otherBatches, otherLeads } = useMemo(() => {
+    const byClient = new Map<string, OtherBatch>();
+    const leads: Array<{ term: string; name: string }> = [];
+    for (const s of selected) {
+      if (s.kind !== "term") continue;
+      for (const o of others[s.text] ?? []) {
+        if (o.lead) {
+          leads.push({ term: s.text, name: o.name });
+          continue;
+        }
+        if (o.openCost <= 0 || o.campaignIds.length === 0) continue;
+        const b = byClient.get(o.clientId) ?? { clientId: o.clientId, name: o.name, items: [] };
+        b.items.push({ text: s.text, matchType: match, campaignIds: o.campaignIds, adGroupIds: [] });
+        byClient.set(o.clientId, b);
+      }
+    }
+    return { otherBatches: [...byClient.values()].sort((a, b) => a.name.localeCompare(b.name)), otherLeads: leads };
+  }, [selected, others, match]);
+  const otherTermCount = otherBatches.reduce((n, b) => n + b.items.length, 0);
 
   // Would any of these also block a term that brought a lead?
   const conflicts = useMemo(() => {
@@ -672,8 +736,8 @@ function SendPanel({
   }, [selected, match, leadTerms]);
   const selfLeads = selected.filter((s) => s.kind === "term" && leadTerms.some((t) => t.searchTerm === s.text));
 
-  const post = async (body: unknown) => {
-    const res = await fetch(`/api/ads/${clientId}/negatives`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const post = async (body: unknown, forClient = clientId) => {
+    const res = await fetch(`/api/ads/${forClient}/negatives`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const json = await res.json().catch(() => null);
     return { ok: res.ok, status: res.status, json };
   };
@@ -697,15 +761,27 @@ function SendPanel({
     try {
       const r = await post({ action: "check", items, destination });
       if (!r.ok) throw new Error(r.json?.error ?? "The check failed.");
-      setState({ kind: "checked", check: r.json.check as NegativesCheck });
+      // Each other account is checked on its own: its own live read, its own
+      // Google dry run. One failing never hides the rest.
+      const otherChecks: OtherCheck[] = [];
+      for (const b of everywhere ? otherBatches : []) {
+        try {
+          const o = await post({ action: "check", items: b.items, destination: { kind: "campaign" } }, b.clientId);
+          if (!o.ok) throw new Error(o.json?.error ?? "The check failed.");
+          otherChecks.push({ ...b, check: o.json.check as NegativesCheck, error: null });
+        } catch (e) {
+          otherChecks.push({ ...b, check: null, error: e instanceof Error ? e.message : "The check failed." });
+        }
+      }
+      setState({ kind: "checked", check: r.json.check as NegativesCheck, others: otherChecks });
     } catch (e) {
       setState({ kind: "error", message: e instanceof Error ? e.message : "The check failed." });
     }
   };
 
-  const create = async (c: NegativesCheck) => {
+  const create = async (c: NegativesCheck, otherChecks: OtherCheck[]) => {
     if (!destination || !c.fingerprint) return;
-    setState({ kind: "creating", check: c });
+    setState({ kind: "creating", check: c, others: otherChecks });
     try {
       const r = await post({ action: "create", items, destination, fingerprint: c.fingerprint });
       const result = r.json?.result as NegativesResult | undefined;
@@ -714,7 +790,25 @@ function SendPanel({
         setState({ kind: "error", message: result.error, unknown: result.unknown });
         return;
       }
-      setState({ kind: "done", result });
+      // This account is done. Now each other account, one at a time; a
+      // failure in one is reported and the rest still run.
+      const done: OtherDone[] = [];
+      for (const o of otherChecks) {
+        if (!o.check?.ready || !o.check.fingerprint) continue;
+        try {
+          const or = await post({ action: "create", items: o.items, destination: { kind: "campaign" }, fingerprint: o.check.fingerprint }, o.clientId);
+          const res = or.json?.result as NegativesResult | undefined;
+          if (!res) throw new Error(or.json?.error ?? "No answer from the server.");
+          done.push(
+            res.ok
+              ? { name: o.name, created: res.created.length, refused: res.refused, error: null }
+              : { name: o.name, created: 0, refused: [], error: res.error, unknown: res.unknown },
+          );
+        } catch (e) {
+          done.push({ name: o.name, created: 0, refused: [], unknown: true, error: e instanceof Error ? e.message : "No answer — check Google Ads for that account." });
+        }
+      }
+      setState({ kind: "done", result, others: done });
       router.refresh();
     } catch (e) {
       setState({ kind: "error", unknown: true, message: e instanceof Error ? e.message : "No answer — check Google Ads before trying again." });
@@ -734,6 +828,17 @@ function SendPanel({
           </Banner>
         )}
         {r.skipped.length > 0 && <p className="text-xs text-muted-foreground">{r.skipped.length} left out because they were already negatives there.</p>}
+        {state.others.map((o) =>
+          o.error ? (
+            <Banner key={o.name} tone="error" title={`${o.name}: ${o.unknown ? "not confirmed — check Google Ads" : "not added"}`}>
+              {o.error}
+            </Banner>
+          ) : (
+            <Banner key={o.name} tone={o.refused.length > 0 ? "warning" : "success"} title={`${o.name}: added ${o.created}${o.refused.length > 0 ? `, Google refused ${o.refused.length}` : ""}`}>
+              {o.refused.length > 0 && <LineList lines={o.refused.map((x) => `${x.text} → ${x.where}: ${x.message}`)} />}
+            </Banner>
+          ),
+        )}
         <Button
           type="button"
           onClick={() => {
@@ -770,6 +875,8 @@ function SendPanel({
 
   const busy = state.kind === "checking" || state.kind === "creating";
   const checked = state.kind === "checked" || state.kind === "creating" ? state.check : null;
+  const checkedOthers = state.kind === "checked" || state.kind === "creating" ? state.others : [];
+  const otherReady = checkedOthers.reduce((n, o) => n + (o.check?.ready ? o.check.willCreate.length : 0), 0);
 
   return (
     <div className="sticky bottom-4 z-10 max-h-[80vh] space-y-4 overflow-y-auto rounded-lg border bg-card p-4 shadow-lg">
@@ -905,6 +1012,43 @@ function SendPanel({
         )}
       </div>
 
+      {channel === "search" && (otherBatches.length > 0 || otherLeads.length > 0) && (
+        <div className="rounded-lg border p-3">
+          {otherBatches.length > 0 ? (
+            <label className="flex cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4"
+                checked={everywhere}
+                disabled={busy}
+                onChange={(e) => {
+                  setEverywhere(e.target.checked);
+                  reset();
+                }}
+              />
+              <span>
+                <span className="font-medium">
+                  Also add in {otherBatches.length} other account{otherBatches.length === 1 ? "" : "s"} where {otherTermCount === 1 ? "this term" : "these terms"} ran
+                </span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {otherBatches.map((b) => `${b.name} (${b.items.length})`).join(" · ")}. Each term goes on the campaign it ran in there, with the
+                  match type above — every account has its own lists, so a list can&apos;t be shared. Each account is checked with Google separately.
+                </span>
+              </span>
+            </label>
+          ) : (
+            <p className="text-xs text-muted-foreground">These terms also ran in other accounts, but nowhere they can be added.</p>
+          )}
+          {otherLeads.length > 0 && (
+            <p className="mt-2 text-xs text-amber-800 dark:text-amber-400">
+              Left out of other accounts because the term brought a lead there:{" "}
+              {otherLeads.slice(0, 6).map((l) => `“${l.term}” in ${l.name}`).join("; ")}
+              {otherLeads.length > 6 ? ` and ${otherLeads.length - 6} more` : ""}.
+            </p>
+          )}
+        </div>
+      )}
+
       {selfLeads.length > 0 && (
         <Banner tone="warning" title={`${selfLeads.length} of these brought a lead`}>
           <LineList lines={selfLeads.map((s) => s.text)} />
@@ -944,15 +1088,37 @@ function SendPanel({
               <LineList lines={checked.refused.map((x) => `${x.text} → ${x.where}: ${x.message}`)} />
             </Banner>
           )}
+          {checkedOthers.map((o) =>
+            o.error || !o.check ? (
+              <Banner key={o.clientId} tone="error" title={`${o.name}: couldn't be checked — it will be skipped`}>
+                {o.error}
+              </Banner>
+            ) : o.check.ready ? (
+              <Banner key={o.clientId} tone="success" title={`${o.name}: Google accepts ${o.check.willCreate.length}`}>
+                <LineList
+                  lines={[
+                    ...o.check.willCreate.map((x) => `${x.text} (${x.matchType.toLowerCase()}) → ${x.where}`),
+                    ...o.check.skipped.map((x) => `Left out — ${x.text}${x.where ? ` → ${x.where}` : ""}: ${x.reason}`),
+                    ...o.check.refused.map((x) => `Refused — ${x.text} → ${x.where}: ${x.message}`),
+                  ]}
+                />
+              </Banner>
+            ) : (
+              <Banner key={o.clientId} tone="info" title={`${o.name}: nothing to add`}>
+                Already negatives there, or refused by Google.
+              </Banner>
+            ),
+          )}
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         {busy && <ThinkingShimmer>{state.kind === "checking" ? "Checking with Google…" : "Adding in Google Ads…"}</ThinkingShimmer>}
         {checked && checked.ready ? (
-          <Button type="button" disabled={busy} onClick={() => void create(checked)}>
+          <Button type="button" disabled={busy} onClick={() => void create(checked, checkedOthers)}>
             <ShieldCheck className="mr-1.5 h-4 w-4" />
-            Add {checked.willCreate.length} negative keyword{checked.willCreate.length === 1 ? "" : "s"}
+            Add {checked.willCreate.length + otherReady} negative keyword{checked.willCreate.length + otherReady === 1 ? "" : "s"}
+            {otherReady > 0 ? ` across ${1 + checkedOthers.filter((o) => o.check?.ready).length} accounts` : ""}
           </Button>
         ) : (
           <Button type="button" disabled={busy || !destination} onClick={() => void check()}>

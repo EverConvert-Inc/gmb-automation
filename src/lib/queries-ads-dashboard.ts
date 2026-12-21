@@ -24,9 +24,11 @@ import { statusRank } from "./google-ads-format";
 import {
   buildReviewTerms,
   keywordRollup,
+  ownKeywordWords,
   summarize,
   wordRollup,
   type KeywordRollupRow,
+  type OtherAccount,
   type ReviewSummary,
   type ReviewTerm,
   type TermConversionRow,
@@ -328,9 +330,73 @@ export type SearchTermsReview = {
   // True when the account's negatives have been stored at least once, so
   // "blocked" covers shared lists too and not just Google's own status.
   negativesKnown: boolean;
+  // Other clients' accounts each term also ran in (Search only), by term.
+  others: Record<string, OtherAccount[]>;
 };
 
 export type SearchTermChannel = "search" | "pmax";
+
+// The same search terms in OTHER active clients' Search campaigns over the
+// same dates: what they cost there, whether a negative already blocks them
+// there, and whether they brought a lead there (same lead rule as
+// queries-search-term-waste.ts). Only terms this client has are looked up.
+async function otherAccountsForTerms(clientId: string, r: Range): Promise<Record<string, OtherAccount[]>> {
+  const rows = await db.execute<{
+    client_id: string;
+    name: string;
+    search_term: string;
+    clicks: string;
+    cost_micros: string;
+    open_cost_micros: string;
+    campaign_ids: string[] | null;
+    lead: boolean;
+  }>(sql`
+    with mine as (
+      select distinct search_term from ppc_search_terms_daily
+      where ppc_client_id = ${clientId} and date between ${r.from} and ${r.to}
+    ),
+    t as (
+      select d.ppc_client_id, d.search_term, sum(d.clicks) as clicks, sum(d.cost_micros) as cost_micros,
+             sum(d.conversions) as conversions,
+             coalesce(sum(d.cost_micros) filter (where d.is_open), 0) as open_cost_micros,
+             array_agg(distinct d.google_ads_campaign_id) filter (where d.is_open) as campaign_ids
+      from (
+        select *, (blocked_by = '' and status not in ('EXCLUDED', 'ADDED_EXCLUDED')) as is_open
+        from ppc_search_terms_daily
+        where ppc_client_id <> ${clientId} and date between ${r.from} and ${r.to}
+      ) d
+      join mine on mine.search_term = d.search_term
+      group by d.ppc_client_id, d.search_term
+    ),
+    c as (
+      select ppc_client_id, search_term,
+             sum(conversions) filter (where bucket not in ('calls', 'forms', 'signed', 'qualified')) as non_lead,
+             sum(all_conversions) filter (where bucket in ('signed', 'qualified')) as signed_or_qualified
+      from ppc_search_term_conversions_daily
+      where ppc_client_id <> ${clientId} and date between ${r.from} and ${r.to} and ad_group_id <> ''
+      group by ppc_client_id, search_term
+    )
+    select t.ppc_client_id as client_id, cl.name, t.search_term, t.clicks, t.cost_micros, t.open_cost_micros, t.campaign_ids,
+           (t.conversions - coalesce(c.non_lead, 0) >= 0.005 or coalesce(c.signed_or_qualified, 0) > 0) as lead
+    from t
+    join ppc_clients cl on cl.id = t.ppc_client_id and cl.is_active
+      and cl.google_ads_customer_id is not null and cl.google_ads_oauth_token_id is not null
+    left join c on c.ppc_client_id = t.ppc_client_id and c.search_term = t.search_term
+    order by t.cost_micros desc`);
+  const out: Record<string, OtherAccount[]> = {};
+  for (const x of Array.from(rows)) {
+    (out[x.search_term] ??= []).push({
+      clientId: x.client_id,
+      name: x.name,
+      clicks: Number(x.clicks ?? 0),
+      cost: Number(x.cost_micros ?? 0) / 1_000_000,
+      openCost: Number(x.open_cost_micros ?? 0) / 1_000_000,
+      campaignIds: x.campaign_ids ?? [],
+      lead: x.lead === true,
+    });
+  }
+  return out;
+}
 
 async function reviewRows(clientId: string, r: Range, channel: SearchTermChannel): Promise<TermPlaceRow[]> {
   if (channel === "pmax") {
@@ -443,12 +509,13 @@ export async function getSearchTermsReview(
   through: string,
   channel: SearchTermChannel = "search",
 ): Promise<SearchTermsReview> {
-  const [rows, conversions, priorTotals, [negCount], [listCount]] = await Promise.all([
+  const [rows, conversions, priorTotals, [negCount], [listCount], others] = await Promise.all([
     reviewRows(clientId, range, channel),
     reviewConversions(clientId, range, channel),
     priorTermTotals(clientId, prior, channel),
     db.select({ n: sql<string>`count(*)` }).from(ppcNegativeKeywords).where(eq(ppcNegativeKeywords.ppcClientId, clientId)),
     db.select({ n: sql<string>`count(*)` }).from(ppcNegativeLists).where(eq(ppcNegativeLists.ppcClientId, clientId)),
+    channel === "search" ? otherAccountsForTerms(clientId, range) : Promise.resolve({} as Record<string, OtherAccount[]>),
   ]);
   // Cost per lead is priced on the terms themselves (the visible part of
   // the spend): what was spent here over the leads it brought.
@@ -466,12 +533,13 @@ export async function getSearchTermsReview(
   return {
     terms,
     summary: summarize(terms),
-    words: wordRollup(terms),
+    words: wordRollup(terms, ownKeywordWords(rows)),
     keywords: channel === "pmax" ? [] : keywordRollup(rows, terms),
     costPerLead,
     leads,
     campaigns: [...campaigns.values()].sort((a, b) => b.cost - a.cost),
     negativesKnown: Number(negCount?.n ?? 0) + Number(listCount?.n ?? 0) > 0,
+    others,
   };
 }
 

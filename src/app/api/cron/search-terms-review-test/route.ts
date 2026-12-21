@@ -89,6 +89,41 @@ export async function GET(req: Request) {
     words: review.words.slice(0, 15),
     keywords: review.keywords.slice(0, 8),
     noLeadQuery: { terms: waste.length, cost: Math.round(waste.reduce((n, r) => n + r.costMicros, 0) / 1e4) / 100 },
+    // Cross-check of "blocked": every place Google itself marks EXCLUDED
+    // should also be matched by a stored negative. Any that isn't means the
+    // negatives read is missing something.
+    blockedCheck: (() => {
+      const places = review.terms.flatMap((t) => t.places.map((p) => ({ term: t.searchTerm, by: p.blockedBy })));
+      const googleOnly = places.filter((p) => p.by === "Excluded in Google Ads");
+      return {
+        places: places.length,
+        blockedByStoredNegative: places.filter((p) => p.by && p.by !== "Excluded in Google Ads").length,
+        googleExcludedButNoStoredNegative: googleOnly.length,
+        sample: googleOnly.slice(0, 8).map((p) => p.term),
+      };
+    })(),
+    // When blocked terms last got a click, against open ones (days before
+    // `through`). Negatives are added after a click is seen, so blocked
+    // terms should skew older; clicks still arriving on "blocked" terms
+    // would mean the match is wrong.
+    lastClickDaysAgo: (() => {
+      const bucket = (d: string) => {
+        const days = Math.round((Date.parse(`${through}T12:00:00Z`) - Date.parse(`${d}T12:00:00Z`)) / 86_400_000);
+        return days <= 2 ? "0-2" : days <= 6 ? "3-6" : days <= 13 ? "7-13" : "14+";
+      };
+      const count = (list: typeof review.terms) => {
+        const out: Record<string, number> = { "0-2": 0, "3-6": 0, "7-13": 0, "14+": 0 };
+        for (const t of list) out[bucket(t.lastDate)] += 1;
+        return out;
+      };
+      return { blocked: count(review.terms.filter((t) => t.state === "blocked")), open: count(review.terms.filter((t) => t.state === "open")) };
+    })(),
+    blockedWithLeads: review.summary.blockedWithLeads,
+    ownKeywordTermsOpen: review.terms.filter((t) => t.isKeyword && t.state !== "blocked").map((t) => t.searchTerm).slice(0, 10),
+    others: {
+      termsAlsoElsewhere: Object.keys(review.others).length,
+      sample: Object.entries(review.others).slice(0, 8).map(([term, list]) => ({ term, in: list.map((o) => `${o.name} $${Math.round(o.cost)}${o.lead ? " lead" : o.openCost === 0 ? " blocked" : ""}`) })),
+    },
     destinations,
     tables,
   });

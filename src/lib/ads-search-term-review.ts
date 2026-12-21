@@ -345,20 +345,31 @@ export type WordRow = {
 
 // Words that say nothing on their own.
 const STOP = new Set(
-  "a an and are as at be by de el en for from i in is it la las los me my near of on or para por the to un una with y you your".split(" "),
+  "a an and are as at be by cerca como de el en for from i in is it la las los me mi my near of on or para por que the to un una with y you your".split(" "),
 );
 
+// Every word in the keywords these terms came in through. A word the
+// account bids on ("attorney", "atlanta") can't be a negative, so the word
+// rollup leaves those out and shows only words the account never asked for.
+export function ownKeywordWords(rows: TermPlaceRow[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of rows) for (const w of termWords(r.keywordText)) out.add(w);
+  return out;
+}
+
 // Which words keep turning up in terms that are still open (not blocked).
-// A term counts once per word or pair, however often it repeats it.
-export function wordRollup(terms: ReviewTerm[]): WordRow[] {
+// A term counts once per word or pair, however often it repeats it. A word
+// or pair made up only of the account's own keyword words is skipped.
+export function wordRollup(terms: ReviewTerm[], ownWords: Set<string> = new Set()): WordRow[] {
   const map = new Map<string, WordRow & { campaigns: Set<string> }>();
   for (const t of terms) {
     if (t.state === "blocked") continue;
     const w = termWords(t.searchTerm);
     const grams = new Set<string>();
     for (let i = 0; i < w.length; i++) {
-      if (!STOP.has(w[i]) && w[i].length > 1) grams.add(w[i]);
-      if (i + 1 < w.length && !(STOP.has(w[i]) && STOP.has(w[i + 1]))) grams.add(`${w[i]} ${w[i + 1]}`);
+      const plain = (x: string) => STOP.has(x) || ownWords.has(x);
+      if (!plain(w[i]) && w[i].length > 1) grams.add(w[i]);
+      if (i + 1 < w.length && !(plain(w[i]) && plain(w[i + 1])) && !STOP.has(w[i]) && !STOP.has(w[i + 1])) grams.add(`${w[i]} ${w[i + 1]}`);
     }
     const lead = hasLead(t);
     for (const g of grams) {
@@ -437,6 +448,23 @@ export type ReviewSummary = {
   hold: { terms: number; cost: number };
   lead: { terms: number; cost: number };
   blocked: { terms: number; cost: number };
+  // Blocked terms that brought a lead in the window — a negative may be
+  // stopping searches that turn into cases.
+  blockedWithLeads: { terms: number; cost: number };
+};
+
+// The same term in another client's account, same date range.
+export type OtherAccount = {
+  clientId: string;
+  name: string;
+  clicks: number;
+  cost: number;
+  // Cost where no negative blocks it there; 0 = already blocked there.
+  openCost: number;
+  // The campaigns it ran in there and isn't blocked in.
+  campaignIds: string[];
+  // It brought a lead in that account.
+  lead: boolean;
 };
 
 export function summarize(terms: ReviewTerm[]): ReviewSummary {
@@ -445,10 +473,15 @@ export function summarize(terms: ReviewTerm[]): ReviewSummary {
     hold: { terms: 0, cost: 0 },
     lead: { terms: 0, cost: 0 },
     blocked: { terms: 0, cost: 0 },
+    blockedWithLeads: { terms: 0, cost: 0 },
   };
   for (const t of terms) {
     s[t.verdict].terms += 1;
     s[t.verdict].cost += t.verdict === "blocked" ? t.cost : t.openCost;
+    if (t.verdict === "blocked" && hasLead(t)) {
+      s.blockedWithLeads.terms += 1;
+      s.blockedWithLeads.cost += t.cost;
+    }
   }
   return s;
 }

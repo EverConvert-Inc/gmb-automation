@@ -3,6 +3,7 @@ import {
   buildReviewTerms,
   intentOf,
   keywordRollup,
+  ownKeywordWords,
   REVIEW_RULES,
   summarize,
   wordRollup,
@@ -170,6 +171,17 @@ describe("buildReviewTerms — shape", () => {
     expect(s.review).toEqual({ terms: 1, cost: 100 });
     expect(s.hold).toEqual({ terms: 1, cost: 10 });
     expect(s.blocked).toEqual({ terms: 1, cost: 40 });
+    expect(s.blockedWithLeads).toEqual({ terms: 0, cost: 0 });
+  });
+  it("summarize calls out blocked terms that brought a lead", () => {
+    const s = summarize(
+      build(
+        [row({ searchTerm: "langley still & foss", cost: 47, conversions: 1, blockedBy: "x" }), row({ searchTerm: "wilson pc", cost: 128, blockedBy: "x" })],
+        [conv("langley still & foss", "calls", 1), conv("langley still & foss", "signed", 0, 1)],
+      ),
+    );
+    expect(s.blocked.terms).toBe(2);
+    expect(s.blockedWithLeads).toEqual({ terms: 1, cost: 47 });
   });
 });
 
@@ -192,6 +204,27 @@ describe("rollups", () => {
     expect(words.find((w) => w.words === "legal aid")).toBeUndefined();
     // A word in a single term is below the bar.
     expect(words.find((w) => w.words === "injury")).toBeUndefined();
+  });
+  it("words: leaves out words the account bids on", () => {
+    const own = ownKeywordWords(rows);
+    expect([...own].sort()).toEqual(["atlanta", "attorney"]);
+    const words = wordRollup(terms, own).map((w) => w.words);
+    expect(words).not.toContain("attorney");
+    expect(words).not.toContain("atlanta");
+    expect(words).not.toContain("atlanta attorney");
+  });
+  it("words: a pair needs two real words, and one the account doesn't bid on", () => {
+    const t = build([
+      row({ searchTerm: "abogados cerca de mi", keywordText: "abogado" }),
+      row({ searchTerm: "oficinas de abogados cerca de mi", keywordText: "abogado" }),
+      row({ searchTerm: "legal aid atlanta", keywordText: "atlanta lawyer" }),
+      row({ searchTerm: "legal aid number", keywordText: "atlanta lawyer" }),
+    ]);
+    const words = wordRollup(t, new Set(["abogado", "atlanta", "lawyer"])).map((w) => w.words);
+    expect(words).not.toContain("cerca de");
+    expect(words).not.toContain("de mi");
+    expect(words).toContain("legal aid");
+    expect(words).toContain("abogados");
   });
   it("keywords: no-lead cost and loosely matched cost per keyword", () => {
     const [k] = keywordRollup(rows, terms);

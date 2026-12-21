@@ -181,6 +181,7 @@ export default async function SearchTermsPage({
         campaigns={review.campaigns}
         comparable={comparable}
         negativesKnown={review.negativesKnown}
+        others={review.others}
         fileStem={`search-terms-${w.from}-to-${w.to}`}
       />
 
