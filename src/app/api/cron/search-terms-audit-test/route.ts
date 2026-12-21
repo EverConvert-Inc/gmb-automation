@@ -310,5 +310,33 @@ export async function GET(req: Request) {
     return { ops: ops.length, kinds: ops.map((o) => Object.keys(o as object)[0]), partialFailureError: res.partialFailureError ?? null };
   });
 
+  // Round 3: which negative lists can this account add to?
+  await probe("listOwnership", async () => {
+    const cid = customerId.replace(/-/g, "");
+    const manager = (login ?? process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID ?? "").replace(/-/g, "");
+    const sets = (await search(`SELECT shared_set.id, shared_set.name, shared_set.type FROM shared_set WHERE shared_set.type IN ('NEGATIVE_KEYWORDS', 'ACCOUNT_LEVEL_NEGATIVE_KEYWORDS') AND shared_set.status = 'ENABLED'`)) as R[];
+    let managerSets: string[] | { error: string } = [];
+    try {
+      managerSets = manager
+        ? ((await restSearch(token, manager, `SELECT shared_set.id FROM shared_set WHERE shared_set.type = 'NEGATIVE_KEYWORDS' AND shared_set.status = 'ENABLED'`, manager)) as R[]).map((r) => String(r.sharedSet?.id))
+        : [];
+    } catch (e) {
+      managerSets = { error: msg(e) };
+    }
+    const results = [];
+    for (const r of sets) {
+      const id = String(r.sharedSet?.id);
+      let accepted: boolean | string = true;
+      try {
+        const res = await restMutate(token, customerId, [{ sharedCriterionOperation: { create: { sharedSet: `customers/${cid}/sharedSets/${id}`, keyword: { text: "zz audit probe never applied", matchType: "EXACT" } } } }], { validateOnly: true, loginCustomerId: login, partialFailure: true });
+        if (res.partialFailureError) accepted = res.partialFailureError.message ?? "refused";
+      } catch (e) {
+        accepted = msg(e);
+      }
+      results.push({ id, name: r.sharedSet?.name, type: r.sharedSet?.type, accepted, inManager: Array.isArray(managerSets) ? managerSets.includes(id) : null });
+    }
+    return { manager, managerSets: Array.isArray(managerSets) ? managerSets.length : managerSets, results };
+  });
+
   return NextResponse.json({ ...out, live });
 }
