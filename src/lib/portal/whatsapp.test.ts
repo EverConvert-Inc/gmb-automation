@@ -93,17 +93,22 @@ describe("firmWhatsappNumbers", () => {
 });
 
 describe("listFirmConversations", () => {
-  it("maps rows and never surfaces an unread badge", async () => {
+  it("maps rows and surfaces the client's own unread count", async () => {
     useSql(() => [
       {
         id: CONV, firm_id: FIRM, profile_name: "Pat Client", username: null, wa_id: "15551230000",
         last_message_preview: "hello", last_message_at: RECENT, number_label: "Ross Moore Law",
         number_verified_name: "Ross Moore", number_display_phone_number: "+1 555-123-0000", is_ad: true,
+        unread_count: 3,
       },
     ]);
     const list = await listFirmConversations(FIRM);
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ id: CONV, name: "Pat Client", preview: "hello", unreadCount: 0, isAd: true });
+    expect(list[0]).toMatchObject({ id: CONV, name: "Pat Client", preview: "hello", unreadCount: 3, isAd: true });
+    // The count comes off whatsapp_messages scoped to inbound, against the
+    // portal's own read marker — never staff's unread_count column.
+    expect(calls[0].text).toContain("portal_last_read_at");
+    expect(calls[0].text).toContain("m.direction = 'in'");
     // Client-facing: the phone line, not EverConvert's internal label.
     expect(list[0].numberName).toBe("+1 555-123-0000");
   });
@@ -113,7 +118,7 @@ describe("listFirmConversations", () => {
       {
         id: CONV, firm_id: OTHER, profile_name: "X", username: null, wa_id: "1", last_message_preview: null,
         last_message_at: RECENT, number_label: null, number_verified_name: null,
-        number_display_phone_number: null, is_ad: false,
+        number_display_phone_number: null, is_ad: false, unread_count: 0,
       },
     ]);
     await expect(listFirmConversations(FIRM)).rejects.toBeInstanceOf(PortalRowError);
@@ -155,6 +160,23 @@ describe("getFirmThread", () => {
     useSql(threadResponder({ last_inbound_at: STALE }));
     const thread = await getFirmThread(FIRM, CONV, NOW);
     expect(thread!.disabledReason).toMatch(/24-hour reply window/i);
+  });
+
+  it("marks the conversation read for the client only when asked, firm-scoped", async () => {
+    useSql(threadResponder());
+    await getFirmThread(FIRM, CONV, NOW, true);
+    const update = calls.find((c) => c.text.includes("set portal_last_read_at"));
+    expect(update).toBeDefined();
+    // The write re-checks firm ownership itself (defence in depth) and touches
+    // only the portal's marker, never staff's unread_count.
+    expect(update!.text).toContain("n.firm_id =");
+    expect(update!.text).not.toContain("unread_count");
+  });
+
+  it("does not write a read marker on a plain fetch (the list's hover prefetch)", async () => {
+    useSql(threadResponder());
+    await getFirmThread(FIRM, CONV, NOW);
+    expect(calls.some((c) => c.text.includes("set portal_last_read_at"))).toBe(false);
   });
 });
 

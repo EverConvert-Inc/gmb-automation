@@ -2499,6 +2499,15 @@ export const whatsappConversations = pgTable(
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
     lastMessagePreview: text("last_message_preview"),
     unreadCount: integer("unread_count").notNull().default(0),
+    // The client PORTAL's own read marker, entirely separate from unread_count
+    // above (which is staff-scoped: the internal inbox resets it when staff read
+    // or reply). The portal counts a conversation's inbound messages sent after
+    // this timestamp as unread for the client, and stamps it to now() when the
+    // client opens the thread. Null = the client has never opened it, so every
+    // inbound counts as new. A client opening a chat must never touch staff's
+    // unread_count, and staff reading must never touch this — two audiences, two
+    // markers.
+    portalLastReadAt: timestamp("portal_last_read_at", { withTimezone: true }),
     // The most recent click-to-WhatsApp ad referral seen in this
     // conversation (source_id = ad id, ctwa_clid, headline, ...). The full
     // history stays on each message's own referral column.

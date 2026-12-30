@@ -90,10 +90,12 @@ export async function firmWhatsappNumbers(firmId: SessionFirmId): Promise<FirmNu
 }
 
 /**
- * The firm's conversations, newest first. unread_count is NOT surfaced: it is
- * staff-scoped (the internal inbox resets it when staff read or reply), so it
- * would be a misleading signal to the client. The list is ordered by last
- * message, which is the only "what's new" the portal needs.
+ * The firm's conversations, newest first, each with the CLIENT's own unread
+ * count. That count is the number of inbound messages sent since the client
+ * last opened the conversation (portal_last_read_at) — deliberately NOT the
+ * staff-scoped unread_count column, which the internal inbox resets when staff
+ * read or reply and so would be a misleading signal here. A conversation the
+ * client has never opened (portal_last_read_at null) counts every inbound as new.
  */
 export async function listFirmConversations(firmId: SessionFirmId): Promise<ConversationItem[]> {
   const label = "listFirmConversations";
@@ -109,7 +111,13 @@ export async function listFirmConversations(firmId: SessionFirmId): Promise<Conv
       n.label                                      as number_label,
       n.verified_name                              as number_verified_name,
       n.display_phone_number                       as number_display_phone_number,
-      (c.last_referral is not null)                as is_ad
+      (c.last_referral is not null)                as is_ad,
+      coalesce((
+        select count(*)::int from whatsapp_messages m
+        where m.conversation_id = c.id
+          and m.direction = 'in'
+          and (c.portal_last_read_at is null or m.sent_at > c.portal_last_read_at)
+      ), 0)                                        as unread_count
     from whatsapp_conversations c
     join whatsapp_numbers n on n.id = c.number_id
     where n.firm_id = ${firmId}::uuid and n.is_active = true
@@ -127,6 +135,7 @@ export async function listFirmConversations(firmId: SessionFirmId): Promise<Conv
     number_verified_name: "string?",
     number_display_phone_number: "string?",
     is_ad: "boolean",
+    unread_count: "number",
   });
   return rows.map((r): ConversationItem => ({
     id: r.id as string,
@@ -137,7 +146,7 @@ export async function listFirmConversations(firmId: SessionFirmId): Promise<Conv
     }),
     preview: (r.last_message_preview as string | null) ?? null,
     lastMessageAt: (r.last_message_at as Date | null)?.toISOString() ?? null,
-    unreadCount: 0,
+    unreadCount: (r.unread_count as number) ?? 0,
     // Client-facing: the firm's own phone line, not EverConvert's internal
     // label (which is usually just the firm's name and so redundant here).
     numberName:
@@ -225,9 +234,30 @@ export async function getFirmThread(
   firmId: SessionFirmId,
   conversationId: string,
   now: Date = new Date(),
+  markRead = false,
 ): Promise<ThreadData | null> {
   const convo = await loadFirmConversation(firmId, conversationId);
   if (!convo) return null;
+
+  // Mark the conversation read for the CLIENT (portal_last_read_at), only when
+  // the thread is actually opened — never on the list's hover/focus prefetch,
+  // which also calls this path. Firm-scoped in the WHERE as well (the load above
+  // already proved ownership), and only written when there is in fact something
+  // newer than the last read, so an open thread's 10s poll doesn't write every
+  // tick. This touches only the portal's own marker, never staff's unread_count.
+  if (markRead) {
+    await portalQuery("markFirmThreadRead", (sql) => sql`
+      update whatsapp_conversations c
+      set portal_last_read_at = ${now}
+      from whatsapp_numbers n
+      where c.id = ${conversationId}::uuid
+        and n.id = c.number_id
+        and n.firm_id = ${firmId}::uuid
+        and n.is_active = true
+        and c.last_inbound_at is not null
+        and (c.portal_last_read_at is null or c.last_inbound_at > c.portal_last_read_at)
+    `);
+  }
 
   const label = "getFirmThread";
   const rows = await portalQuery(label, (sql) => sql`

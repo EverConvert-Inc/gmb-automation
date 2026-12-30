@@ -91,17 +91,20 @@ describe("the portal never sends an array parameter", () => {
     const now = new Date("2026-10-15T14:00:00Z"); // inside the 24h window vs system time
     const waFake = makeFakeSql((call) => {
       const t = call.text;
-      // whatsapp_messages checks BEFORE whatsapp_conversations: the thread query
-      // joins both, so matching the conversation first would misroute it.
-      if (t.includes("from whatsapp_messages m") && t.includes("media_id ="))
-        return [{ firm_id: FIRM, media_filename: "doc.pdf" }];
-      if (t.includes("from whatsapp_messages m"))
+      // The conversation LIST is matched first: it selects last_message_preview
+      // and embeds a count subquery "from whatsapp_messages m", so routing it by
+      // the messages branch below would misroute it.
+      if (t.includes("from whatsapp_conversations c") && t.includes("last_message_preview"))
         return [
           {
-            id: "msg1", firm_id: FIRM, direction: "in", type: "text", body: "hi",
-            media_id: null, media_filename: null, referral: null, status: "received", sent_at: now,
+            id: CONV, firm_id: FIRM, profile_name: "Pat", username: null, wa_id: "15551230000",
+            last_message_preview: "hi", last_message_at: now, number_label: "L",
+            number_verified_name: "V", number_display_phone_number: "+1 555", is_ad: false,
+            unread_count: 2,
           },
         ];
+      // The conversation header (loadFirmConversation) and the read-marker UPDATE
+      // both carry last_inbound_at; the UPDATE's rows are ignored, so one branch serves both.
       if (t.includes("from whatsapp_conversations c") && t.includes("last_inbound_at"))
         return [
           {
@@ -109,12 +112,15 @@ describe("the portal never sends an array parameter", () => {
             profile_name: "Pat", last_inbound_at: now, phone_number_id: "PNID",
           },
         ];
-      if (t.includes("from whatsapp_conversations c"))
+      // whatsapp_messages checks (media before the thread list) come after the
+      // conversation branches, since the list query also mentions this table.
+      if (t.includes("from whatsapp_messages m") && t.includes("media_id ="))
+        return [{ firm_id: FIRM, media_filename: "doc.pdf" }];
+      if (t.includes("from whatsapp_messages m"))
         return [
           {
-            id: CONV, firm_id: FIRM, profile_name: "Pat", username: null, wa_id: "15551230000",
-            last_message_preview: "hi", last_message_at: now, number_label: "L",
-            number_verified_name: "V", number_display_phone_number: "+1 555", is_ad: false,
+            id: "msg1", firm_id: FIRM, direction: "in", type: "text", body: "hi",
+            media_id: null, media_filename: null, referral: null, status: "received", sent_at: now,
           },
         ];
       if (t.includes("insert into whatsapp_messages")) return [{ id: "msg2", firm_id: FIRM, sent_at: now }];
@@ -128,7 +134,7 @@ describe("the portal never sends an array parameter", () => {
     await firmPortalSurfaces(FIRM);
     await firmWhatsappNumbers(FIRM);
     await listFirmConversations(FIRM);
-    await getFirmThread(FIRM, CONV, now);
+    await getFirmThread(FIRM, CONV, now, true); // true ⇒ also exercises the read-marker UPDATE's params
     await sendFirmReply(FIRM, CONV, "hello", "c@firm.com", now);
     await firmMediaFilename(FIRM, "MEDIAID");
 

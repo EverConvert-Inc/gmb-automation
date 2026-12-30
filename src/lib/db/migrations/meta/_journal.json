@@ -519,6 +519,13 @@
       "when": 1798659390168,
       "tag": "0073_whatsapp_firm",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798663619622,
+      "tag": "0074_whatsapp_portal_read",
+      "breakpoints": true
     }
   ]
 }

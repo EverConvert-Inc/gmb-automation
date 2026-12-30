@@ -59,11 +59,15 @@ export function PortalWhatsappInbox({
   const [, setVersion] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadThread = useCallback(async (id: string) => {
+  const loadThread = useCallback(async (id: string, markRead = false) => {
     if (inFlight.current.has(id)) return;
     inFlight.current.add(id);
     try {
-      const res = await fetch(`/api/portal/whatsapp/conversations/${id}`, { cache: "no-store" });
+      // read=1 only on a genuine open / while the thread is open — never on the
+      // hover prefetch below, so hovering a chat doesn't clear its unread badge.
+      const res = await fetch(`/api/portal/whatsapp/conversations/${id}${markRead ? "?read=1" : ""}`, {
+        cache: "no-store",
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = (await res.json()) as { thread: ThreadData };
       cache.current.set(id, body.thread);
@@ -82,18 +86,20 @@ export function PortalWhatsappInbox({
     window.history.pushState(null, "", href(id));
   }
 
-  // Fetch (or refresh) whatever is selected, including after back/forward.
+  // Fetch (or refresh) whatever is selected, including after back/forward. An
+  // open thread marks itself read, then we refresh the list so its unread badge
+  // clears right away instead of waiting for the next poll.
   useEffect(() => {
-    if (selectedId) loadThread(selectedId);
-  }, [selectedId, loadThread]);
+    if (selectedId) loadThread(selectedId, true).then(() => router.refresh());
+  }, [selectedId, loadThread, router]);
 
   // Poll while the tab is visible: the list via a server re-render, the open
-  // thread via its API.
+  // thread via its API (read=1, so new messages arriving while you watch stay read).
   useEffect(() => {
     const tick = () => {
       if (document.visibilityState !== "visible") return;
       router.refresh();
-      if (selectedId) loadThread(selectedId);
+      if (selectedId) loadThread(selectedId, true);
     };
     const id = setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", tick);
@@ -119,6 +125,8 @@ export function PortalWhatsappInbox({
           )}
           {conversations.map((conv) => {
             const active = conv.id === selectedId;
+            // An open conversation is being read, so never badge the one you're in.
+            const unread = active ? 0 : conv.unreadCount;
             return (
               <li key={conv.id}>
                 <a
@@ -138,12 +146,36 @@ export function PortalWhatsappInbox({
                   <Avatar />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate font-medium">{conv.name}</span>
-                      <span className="flex-shrink-0 text-[11px] text-muted-foreground">
+                      <span className={cn("truncate", unread > 0 ? "font-semibold" : "font-medium")}>
+                        {conv.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "flex-shrink-0 text-[11px]",
+                          unread > 0 ? "font-semibold text-[var(--portal-green-text)]" : "text-muted-foreground",
+                        )}
+                      >
                         {fmtListTime(conv.lastMessageAt, now)}
                       </span>
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-muted-foreground">{conv.preview}</div>
+                    <div className="mt-0.5 flex items-center gap-2">
+                      <div
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-xs",
+                          unread > 0 ? "font-medium text-foreground" : "text-muted-foreground",
+                        )}
+                      >
+                        {conv.preview}
+                      </div>
+                      {unread > 0 && (
+                        <span
+                          className="flex h-5 min-w-[1.25rem] flex-shrink-0 items-center justify-center rounded-full bg-[var(--portal-green-solid)] px-1.5 text-[11px] font-semibold text-white"
+                          aria-label={`${unread} new message${unread === 1 ? "" : "s"}`}
+                        >
+                          {unread > 99 ? "99+" : unread}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                       {showNumber && <span className="truncate">{conv.numberName}</span>}
                       {conv.isAd && (
