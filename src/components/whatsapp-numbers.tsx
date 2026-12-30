@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SelectMenu } from "@/components/ui/select-menu";
 
 export type WhatsappNumberRow = {
   id: string;
@@ -17,7 +18,10 @@ export type WhatsappNumberRow = {
   platformType: string | null;
   codeVerificationStatus: string | null;
   isActive: boolean;
+  firmId: string | null;
 };
+
+export type PortalFirmOption = { id: string; name: string };
 
 // "Refresh from Meta": list WABAs, subscribe the app to each, pull numbers.
 export function WhatsappDiscoverButton() {
@@ -97,6 +101,41 @@ function LabelField({ row, onSave, busy }: { row: WhatsappNumberRow; onSave: (la
         Save
       </Button>
     </form>
+  );
+}
+
+// The client-portal mapping. A dropdown (SelectMenu, never a native select),
+// saved the moment a choice is made. "Unassigned" unmaps the number — that
+// firm stops seeing its chats on the next portal load.
+function FirmField({
+  row,
+  firms,
+  onSave,
+  busy,
+}: {
+  row: WhatsappNumberRow;
+  firms: PortalFirmOption[];
+  onSave: (firmId: string | null) => void;
+  busy: boolean;
+}) {
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="hidden sm:inline">Portal client</span>
+      <SelectMenu
+        aria-label={`Client portal for ${row.displayPhoneNumber ?? row.phoneNumberId}`}
+        value={row.firmId ?? ""}
+        disabled={busy}
+        onChange={(e) => onSave(e.target.value || null)}
+        className="h-8 w-44 text-sm"
+      >
+        <option value="">Unassigned</option>
+        {firms.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.name}
+          </option>
+        ))}
+      </SelectMenu>
+    </label>
   );
 }
 
@@ -208,7 +247,13 @@ const QUALITY_PROBLEM: Record<string, { variant: "warning" | "destructive"; text
   RED: { variant: "destructive", text: "Quality: low" },
 };
 
-export function WhatsappNumbersTable({ numbers }: { numbers: WhatsappNumberRow[] }) {
+export function WhatsappNumbersTable({
+  numbers,
+  firms,
+}: {
+  numbers: WhatsappNumberRow[];
+  firms: PortalFirmOption[];
+}) {
   const router = useRouter();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -216,7 +261,7 @@ export function WhatsappNumbersTable({ numbers }: { numbers: WhatsappNumberRow[]
   // refresh hides the form (the number is no longer NOT_APPLICABLE).
   const [registerResults, setRegisterResults] = useState<Record<string, RegisterResult>>({});
 
-  async function patch(id: string, body: { label?: string | null; isActive?: boolean }) {
+  async function patch(id: string, body: { label?: string | null; isActive?: boolean; firmId?: string | null }) {
     setPendingId(id);
     setError(null);
     try {
@@ -279,6 +324,7 @@ export function WhatsappNumbersTable({ numbers }: { numbers: WhatsappNumberRow[]
                 </div>
                 <div className="flex flex-shrink-0 flex-wrap items-center gap-3">
                   <LabelField row={n} busy={busy} onSave={(label) => patch(n.id, { label })} />
+                  <FirmField row={n} firms={firms} busy={busy} onSave={(firmId) => patch(n.id, { firmId })} />
                   <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <input
                       type="checkbox"

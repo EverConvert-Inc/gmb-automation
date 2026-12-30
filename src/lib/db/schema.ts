@@ -2460,10 +2460,20 @@ export const whatsappNumbers = pgTable(
     platformType: text("platform_type"),
     codeVerificationStatus: text("code_verification_status"),
     isActive: boolean("is_active").notNull().default(true),
+    // The client-portal firm this number belongs to (lead_firms). Nullable: a
+    // number is unmapped until an admin assigns it on /whatsapp/numbers, and a
+    // firm only ever sees a number mapped to it — this one column is the whole
+    // tenancy boundary for the portal's WhatsApp view. ON DELETE SET NULL, not
+    // cascade: deleting a firm must never delete a number or its message
+    // history; the number simply goes unmapped again.
+    firmId: uuid("firm_id").references(() => leadFirms.id, { onDelete: "set null" }),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
+  (t) => ({
+    firmIdx: index("whatsapp_numbers_firm_idx").on(t.firmId),
+  }),
 ).enableRLS();
 
 // One row per (our number, customer). A customer is identified by Meta's

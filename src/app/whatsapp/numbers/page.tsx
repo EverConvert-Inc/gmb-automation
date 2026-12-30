@@ -7,7 +7,7 @@ import { Banner } from "@/components/ui/banner";
 import { SectionCard } from "@/components/ui/section-card";
 import { WhatsappDiscoverButton, WhatsappNumbersTable } from "@/components/whatsapp-numbers";
 import { db } from "@/lib/db/client";
-import { whatsappNumbers } from "@/lib/db/schema";
+import { leadFirms, whatsappNumbers } from "@/lib/db/schema";
 import { GRAPH_API_VERSION } from "@/lib/whatsapp";
 
 export const dynamic = "force-dynamic";
@@ -25,9 +25,19 @@ const REQUIRED_ENV = [
 // (usually the client) and whether it shows in the inbox.
 export default async function WhatsappNumbersPage() {
   const missingEnv = REQUIRED_ENV.filter((k) => !process.env[k]);
-  const numbers = await db.query.whatsappNumbers.findMany({
-    orderBy: [asc(whatsappNumbers.label), asc(whatsappNumbers.displayPhoneNumber)],
-  });
+  const [numbers, firms] = await Promise.all([
+    db.query.whatsappNumbers.findMany({
+      orderBy: [asc(whatsappNumbers.label), asc(whatsappNumbers.displayPhoneNumber)],
+    }),
+    // Portal firms a number can be assigned to. Mapping a number to one is what
+    // lets that firm see the number's chats in the client portal. All firms
+    // (not just active) so a number already mapped to an inactive firm still
+    // shows its mapping correctly; the portal blocks inactive firms anyway.
+    db.query.leadFirms.findMany({
+      orderBy: asc(leadFirms.name),
+      columns: { id: true, name: true },
+    }),
+  ]);
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "your-app.vercel.app";
   const callbackUrl = `https://${host}/api/webhooks/whatsapp`;
@@ -44,7 +54,8 @@ export default async function WhatsappNumbersPage() {
         <h1 className="text-2xl font-semibold">WhatsApp numbers</h1>
         <p className="text-sm text-muted-foreground">
           Every number in EverConvert&apos;s Meta business portfolio. Give each one a label so the
-          inbox shows which client it belongs to.
+          inbox shows which client it belongs to, and assign its client so that firm can see its
+          chats in their portal.
         </p>
       </div>
 
@@ -95,6 +106,7 @@ export default async function WhatsappNumbersPage() {
         actions={<WhatsappDiscoverButton />}
       >
         <WhatsappNumbersTable
+          firms={firms}
           numbers={numbers.map((n) => ({
             id: n.id,
             phoneNumberId: n.phoneNumberId,
@@ -106,6 +118,7 @@ export default async function WhatsappNumbersPage() {
             platformType: n.platformType,
             codeVerificationStatus: n.codeVerificationStatus,
             isActive: n.isActive,
+            firmId: n.firmId,
           }))}
         />
       </SectionCard>

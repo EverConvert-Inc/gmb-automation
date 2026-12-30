@@ -136,6 +136,11 @@ function respond(call: FakeCall): unknown[] {
   if (call.text.includes("from lead_firm_users")) {
     return memberships.filter((m) => m.auth_user_id === call.params[0]);
   }
+  // The firm layout checks whether the firm has a WhatsApp number mapped. These
+  // leads tests use firms with none, so there is no WhatsApp tab.
+  if (call.text.includes("whatsapp_numbers") || call.text.includes("whatsapp_conversations")) {
+    return [];
+  }
   if (call.text.includes("from leads l") && call.text.includes("left join lateral")) {
     if (listOverride) return listOverride(call);
     const firm = call.params.find((p) => p === FIRM_A || p === FIRM_B) as string;

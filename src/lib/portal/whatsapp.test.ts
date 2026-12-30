@@ -1,0 +1,184 @@
+// The portal's WhatsApp data layer: tenancy scoping, the 24-hour reply-window
+// refusals, and white-labelling. Uses the fake sql (no database) and a stubbed
+// Graph client (no network).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/whatsapp", () => ({
+  sendText: vi.fn(async () => ({ wamid: "wamid-test", waId: "15551230000" })),
+}));
+
+import { __setPortalSqlForTests } from "./client";
+import { makeFakeSql, type FakeCall } from "./fake-sql";
+import { PortalRowError } from "./guards";
+import {
+  firmHasWhatsapp,
+  firmMediaFilename,
+  getFirmThread,
+  listFirmConversations,
+  PortalReplyRefused,
+  sendFirmReply,
+} from "./whatsapp";
+import { sendText } from "@/lib/whatsapp";
+import type { SessionFirmId } from "./types";
+
+const FIRM = "11111111-1111-4111-8111-111111111111" as SessionFirmId;
+const OTHER = "22222222-2222-4222-8222-222222222222";
+const CONV = "55555555-5555-4555-8555-555555555555";
+const NOW = new Date("2026-10-15T15:00:00Z");
+const RECENT = new Date("2026-10-15T14:00:00Z"); // 1h ago — window open
+const STALE = new Date("2026-10-14T10:00:00Z"); // >24h ago — window closed
+
+type Responder = (call: FakeCall) => unknown[];
+let calls: FakeCall[] = [];
+function useSql(respond: Responder) {
+  const fake = makeFakeSql(respond);
+  calls = fake.calls;
+  __setPortalSqlForTests(fake.sql);
+}
+
+/** A within-window conversation row for loadFirmConversation, firm-owned by default. */
+function convRow(over: Partial<Record<string, unknown>> = {}) {
+  return {
+    id: CONV,
+    firm_id: FIRM,
+    wa_id: "15551230000",
+    username: null,
+    profile_name: "Pat Client",
+    last_inbound_at: RECENT,
+    phone_number_id: "PNID",
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  vi.mocked(sendText).mockClear();
+});
+afterEach(() => {
+  __setPortalSqlForTests(null);
+  calls = [];
+});
+
+describe("firmHasWhatsapp", () => {
+  it("is true when a mapped active number exists, false otherwise", async () => {
+    useSql(() => [{ firm_id: FIRM }]);
+    expect(await firmHasWhatsapp(FIRM)).toBe(true);
+    useSql(() => []);
+    expect(await firmHasWhatsapp(FIRM)).toBe(false);
+  });
+});
+
+describe("listFirmConversations", () => {
+  it("maps rows and never surfaces an unread badge", async () => {
+    useSql(() => [
+      {
+        id: CONV, firm_id: FIRM, profile_name: "Pat Client", username: null, wa_id: "15551230000",
+        last_message_preview: "hello", last_message_at: RECENT, number_label: "Ross Moore Law",
+        number_verified_name: "Ross Moore", number_display_phone_number: "+1 555-123-0000", is_ad: true,
+      },
+    ]);
+    const list = await listFirmConversations(FIRM);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: CONV, name: "Pat Client", preview: "hello", unreadCount: 0, isAd: true });
+    // Client-facing: the phone line, not EverConvert's internal label.
+    expect(list[0].numberName).toBe("+1 555-123-0000");
+  });
+
+  it("throws rather than render a row whose firm is not the session's", async () => {
+    useSql(() => [
+      {
+        id: CONV, firm_id: OTHER, profile_name: "X", username: null, wa_id: "1", last_message_preview: null,
+        last_message_at: RECENT, number_label: null, number_verified_name: null,
+        number_display_phone_number: null, is_ad: false,
+      },
+    ]);
+    await expect(listFirmConversations(FIRM)).rejects.toBeInstanceOf(PortalRowError);
+  });
+});
+
+describe("getFirmThread", () => {
+  const threadResponder = (over?: Partial<Record<string, unknown>>): Responder => (call) => {
+    const t = call.text;
+    if (t.includes("from whatsapp_conversations c") && t.includes("last_inbound_at")) return [convRow(over)];
+    if (t.includes("from whatsapp_messages m"))
+      return [
+        {
+          id: "m1", firm_id: FIRM, direction: "out", type: "text", body: "our reply",
+          media_id: null, media_filename: null, referral: null, status: "read", sent_at: RECENT,
+        },
+      ];
+    return [];
+  };
+
+  it("returns null for a conversation that is not on one of the firm's numbers", async () => {
+    useSql(() => []); // loadFirmConversation finds nothing
+    expect(await getFirmThread(FIRM, CONV, NOW)).toBeNull();
+  });
+
+  it("white-labels outbound messages (no EC sender, no raw error)", async () => {
+    useSql(threadResponder());
+    const thread = await getFirmThread(FIRM, CONV, NOW);
+    expect(thread).not.toBeNull();
+    const out = thread!.messages[0];
+    expect(out.direction).toBe("out");
+    expect(out.sentByEmail).toBeNull();
+    expect(out.errorMessage).toBeNull();
+    // Window open ⇒ repliable, no disabled reason.
+    expect(thread!.disabledReason).toBeNull();
+  });
+
+  it("disables replying with a reason when the 24h window has closed", async () => {
+    useSql(threadResponder({ last_inbound_at: STALE }));
+    const thread = await getFirmThread(FIRM, CONV, NOW);
+    expect(thread!.disabledReason).toMatch(/24-hour reply window/i);
+  });
+});
+
+describe("sendFirmReply", () => {
+  const sendResponder: Responder = (call) => {
+    const t = call.text;
+    if (t.includes("from whatsapp_conversations c") && t.includes("last_inbound_at")) return [convRow()];
+    if (t.includes("insert into whatsapp_messages")) return [{ id: "msg2", firm_id: FIRM, sent_at: NOW }];
+    return [];
+  };
+
+  it("sends within the window and returns a white-labelled message", async () => {
+    useSql(sendResponder);
+    const msg = await sendFirmReply(FIRM, CONV, "hello there", "rep@everconvert.com", NOW);
+    expect(vi.mocked(sendText)).toHaveBeenCalledWith("PNID", "15551230000", "hello there");
+    expect(msg).toMatchObject({ direction: "out", body: "hello there", status: "sent", sentByEmail: null });
+  });
+
+  it("refuses — and never calls Graph — when the conversation is not the firm's", async () => {
+    useSql(() => []); // loadFirmConversation finds nothing
+    await expect(sendFirmReply(FIRM, CONV, "hi", null, NOW)).rejects.toBeInstanceOf(PortalReplyRefused);
+    expect(vi.mocked(sendText)).not.toHaveBeenCalled();
+  });
+
+  it("refuses — and never calls Graph — when the window is closed", async () => {
+    useSql((call) =>
+      call.text.includes("last_inbound_at") ? [convRow({ last_inbound_at: STALE })] : [],
+    );
+    await expect(sendFirmReply(FIRM, CONV, "hi", null, NOW)).rejects.toThrow(/24-hour reply window/i);
+    expect(vi.mocked(sendText)).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty message before anything leaves", async () => {
+    useSql(sendResponder);
+    await expect(sendFirmReply(FIRM, CONV, "   ", null, NOW)).rejects.toBeInstanceOf(PortalReplyRefused);
+    expect(vi.mocked(sendText)).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0); // not even the conversation lookup ran
+  });
+});
+
+describe("firmMediaFilename", () => {
+  it("resolves a filename only for media the firm owns", async () => {
+    useSql(() => [{ firm_id: FIRM, media_filename: "contract.pdf" }]);
+    expect(await firmMediaFilename(FIRM, "MID")).toEqual({ ok: true, filename: "contract.pdf" });
+  });
+
+  it("returns not-ok for a media id the firm does not own", async () => {
+    useSql(() => []);
+    expect(await firmMediaFilename(FIRM, "MID")).toEqual({ ok: false });
+  });
+});
