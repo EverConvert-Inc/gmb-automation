@@ -35,17 +35,58 @@ export const PORTAL_WA_BODY_MAX = 4096; // WhatsApp's own text body limit.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Whether the firm has at least one active WhatsApp number mapped to it. */
-export async function firmHasWhatsapp(firmId: SessionFirmId): Promise<boolean> {
-  const label = "firmHasWhatsapp";
+/**
+ * Which product surfaces this firm has, so the portal shows only what it is set
+ * up for: a WhatsApp-only firm gets WhatsApp and no Leads tab, a leads-only
+ * firm is unchanged, a firm with both gets a tab bar. hasLeads is "is a leads
+ * client" = has at least one lead-routing rule (a tag or a CallRail company),
+ * which is the only way a firm ever receives a lead.
+ */
+export type FirmSurfaces = { hasLeads: boolean; hasWhatsapp: boolean };
+
+export async function firmPortalSurfaces(firmId: SessionFirmId): Promise<FirmSurfaces> {
+  const label = "firmPortalSurfaces";
   const rows = await portalQuery(label, (sql) => sql`
-    select n.firm_id::text as firm_id
+    select
+      f.id::text as firm_id,
+      (exists (select 1 from lead_firm_tags t where t.firm_id = f.id)
+        or exists (select 1 from lead_firm_callrail_companies c where c.firm_id = f.id)) as has_leads,
+      exists (select 1 from whatsapp_numbers n where n.firm_id = f.id and n.is_active = true) as has_whatsapp
+    from lead_firms f
+    where f.id = ${firmId}::uuid
+  `);
+  assertFirmRows(label, rows, firmId, { has_leads: "boolean", has_whatsapp: "boolean" });
+  if (rows.length === 0) return { hasLeads: false, hasWhatsapp: false };
+  return { hasLeads: rows[0].has_leads as boolean, hasWhatsapp: rows[0].has_whatsapp as boolean };
+}
+
+/** The firm's own active WhatsApp number(s), for showing "your number" in the portal. */
+export type FirmNumber = {
+  /** The number as Meta formats it ("+1 555-123-0000"), or a name fallback. */
+  display: string;
+  /** Digits only, for a wa.me share link — null when there's no real number. */
+  e164: string | null;
+};
+
+export async function firmWhatsappNumbers(firmId: SessionFirmId): Promise<FirmNumber[]> {
+  const label = "firmWhatsappNumbers";
+  const rows = await portalQuery(label, (sql) => sql`
+    select n.firm_id::text as firm_id, n.display_phone_number, n.verified_name, n.label
     from whatsapp_numbers n
     where n.firm_id = ${firmId}::uuid and n.is_active = true
-    limit 1
+    order by n.display_phone_number
   `);
-  assertFirmRows(label, rows, firmId, {});
-  return rows.length > 0;
+  assertFirmRows(label, rows, firmId, {
+    display_phone_number: "string?",
+    verified_name: "string?",
+    label: "string?",
+  });
+  return rows.map((r) => {
+    const phone = (r.display_phone_number as string | null) ?? null;
+    const display = phone ?? (r.verified_name as string | null) ?? (r.label as string | null) ?? "Your number";
+    const digits = (phone ?? "").replace(/\D/g, "");
+    return { display, e164: digits.length >= 8 ? digits : null };
+  });
 }
 
 /**

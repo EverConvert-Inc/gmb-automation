@@ -4,23 +4,21 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 
-// The firm's top-level tabs. Only shown when the firm has more than one
-// product surface (today: Leads always, WhatsApp when a number is mapped). A
-// firm with leads only never sees a tab bar — the page is unchanged for them.
-const TABS = [
-  { href: "/portal", label: "Leads" },
-  { href: "/portal/whatsapp", label: "WhatsApp" },
-] as const;
-
-export function PortalNav({ showWhatsapp }: { showWhatsapp: boolean }) {
+// The firm's top-level tabs — only the products it is set up for. A tab bar is
+// shown only when there is more than one; a single-product firm (leads-only, or
+// WhatsApp-only) sees no tabs at all, just its one page.
+export function PortalNav({ showLeads, showWhatsapp }: { showLeads: boolean; showWhatsapp: boolean }) {
   const pathname = usePathname();
-  const tabs = TABS.filter((t) => t.href === "/portal" || showWhatsapp);
+  const tabs = [
+    showLeads ? { href: "/portal", label: "Leads", exact: true } : null,
+    showWhatsapp ? { href: "/portal/whatsapp", label: "WhatsApp", exact: false } : null,
+  ].filter((t): t is { href: string; label: string; exact: boolean } => t !== null);
   if (tabs.length < 2) return null;
 
   return (
     <nav aria-label="Sections" className="-mb-px flex gap-1">
       {tabs.map((t) => {
-        const active = t.href === "/portal" ? pathname === "/portal" : pathname.startsWith(t.href);
+        const active = t.exact ? pathname === t.href : pathname.startsWith(t.href);
         return (
           <Link
             key={t.href}

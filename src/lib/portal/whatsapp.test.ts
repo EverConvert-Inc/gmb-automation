@@ -12,8 +12,9 @@ import { __setPortalSqlForTests } from "./client";
 import { makeFakeSql, type FakeCall } from "./fake-sql";
 import { PortalRowError } from "./guards";
 import {
-  firmHasWhatsapp,
   firmMediaFilename,
+  firmPortalSurfaces,
+  firmWhatsappNumbers,
   getFirmThread,
   listFirmConversations,
   PortalReplyRefused,
@@ -59,12 +60,35 @@ afterEach(() => {
   calls = [];
 });
 
-describe("firmHasWhatsapp", () => {
-  it("is true when a mapped active number exists, false otherwise", async () => {
-    useSql(() => [{ firm_id: FIRM }]);
-    expect(await firmHasWhatsapp(FIRM)).toBe(true);
+describe("firmPortalSurfaces", () => {
+  it("reports which products the firm has", async () => {
+    useSql(() => [{ firm_id: FIRM, has_leads: false, has_whatsapp: true }]);
+    expect(await firmPortalSurfaces(FIRM)).toEqual({ hasLeads: false, hasWhatsapp: true });
+    useSql(() => [{ firm_id: FIRM, has_leads: true, has_whatsapp: true }]);
+    expect(await firmPortalSurfaces(FIRM)).toEqual({ hasLeads: true, hasWhatsapp: true });
+  });
+
+  it("treats a firm with no row as having nothing", async () => {
     useSql(() => []);
-    expect(await firmHasWhatsapp(FIRM)).toBe(false);
+    expect(await firmPortalSurfaces(FIRM)).toEqual({ hasLeads: false, hasWhatsapp: false });
+  });
+});
+
+describe("firmWhatsappNumbers", () => {
+  it("returns the firm's own numbers with a wa.me-ready digit string", async () => {
+    useSql(() => [
+      { firm_id: FIRM, display_phone_number: "+1 555-123-0000", verified_name: "Ross Moore", label: "x" },
+      { firm_id: FIRM, display_phone_number: null, verified_name: "Backup Line", label: "y" },
+    ]);
+    expect(await firmWhatsappNumbers(FIRM)).toEqual([
+      { display: "+1 555-123-0000", e164: "15551230000" },
+      { display: "Backup Line", e164: null },
+    ]);
+  });
+
+  it("throws rather than return a number belonging to another firm", async () => {
+    useSql(() => [{ firm_id: OTHER, display_phone_number: "+1 999", verified_name: null, label: null }]);
+    await expect(firmWhatsappNumbers(FIRM)).rejects.toBeInstanceOf(PortalRowError);
   });
 });
 

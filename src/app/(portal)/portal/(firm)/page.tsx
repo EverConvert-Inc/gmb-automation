@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { CircleAlert, Inbox } from "lucide-react";
 import { NOTE_MAX_LENGTH, PORTAL_LEAD_LIMIT, listVisibleLeadsCapped, type PortalLead } from "@/lib/portal/db";
+import { firmPortalSurfaces } from "@/lib/portal/whatsapp";
 import { logPortalEvents } from "@/lib/portal/events";
 import { allowedPortalWindow, presetOf, rangeFromSearchParams } from "@/lib/portal/range";
 import { CLIENT_LABEL_TEXT, type ClientLabel } from "@/lib/portal/visibility";
@@ -29,6 +31,12 @@ export default async function PortalLeadsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await requirePortalPage();
+
+  // A WhatsApp-only firm has no leads; send it straight to its WhatsApp page
+  // rather than show an empty Leads page (this route is the portal's landing).
+  const surfaces = await firmPortalSurfaces(session.firmId);
+  if (!surfaces.hasLeads && surfaces.hasWhatsapp) redirect("/portal/whatsapp");
+
   // Anything outside the window is refused here AND in listVisibleLeads; a
   // refused URL shows the default range, never the dates it asked for.
   const { range, invalid } = rangeFromSearchParams(await searchParams);

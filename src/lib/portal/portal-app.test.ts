@@ -136,8 +136,13 @@ function respond(call: FakeCall): unknown[] {
   if (call.text.includes("from lead_firm_users")) {
     return memberships.filter((m) => m.auth_user_id === call.params[0]);
   }
-  // The firm layout checks whether the firm has a WhatsApp number mapped. These
-  // leads tests use firms with none, so there is no WhatsApp tab.
+  // The layout and the leads page ask which products the firm has. These tests
+  // use leads clients with no WhatsApp, so there is no WhatsApp tab and the
+  // leads page does not redirect.
+  if (call.text.includes("has_leads")) {
+    const firm = call.params.find((p) => p === FIRM_A || p === FIRM_B) as string;
+    return [{ firm_id: firm, has_leads: true, has_whatsapp: false }];
+  }
   if (call.text.includes("whatsapp_numbers") || call.text.includes("whatsapp_conversations")) {
     return [];
   }

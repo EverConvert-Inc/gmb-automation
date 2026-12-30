@@ -18,8 +18,9 @@ import { PORTAL_CONNECTION_OPTIONS, __setPortalSqlForTests } from "./client";
 import { makeFakeSql, type FakeCall } from "./fake-sql";
 import { addClientNote, listVisibleLeads } from "./db";
 import {
-  firmHasWhatsapp,
   firmMediaFilename,
+  firmPortalSurfaces,
+  firmWhatsappNumbers,
   getFirmThread,
   listFirmConversations,
   sendFirmReply,
@@ -117,12 +118,15 @@ describe("the portal never sends an array parameter", () => {
           },
         ];
       if (t.includes("insert into whatsapp_messages")) return [{ id: "msg2", firm_id: FIRM, sent_at: now }];
-      if (t.includes("from whatsapp_numbers")) return [{ firm_id: FIRM }];
+      if (t.includes("has_leads")) return [{ firm_id: FIRM, has_leads: true, has_whatsapp: true }];
+      if (t.includes("display_phone_number") && t.includes("from whatsapp_numbers"))
+        return [{ firm_id: FIRM, display_phone_number: "+1 555", verified_name: "V", label: "L" }];
       return [];
     });
     __setPortalSqlForTests(waFake.sql);
 
-    await firmHasWhatsapp(FIRM);
+    await firmPortalSurfaces(FIRM);
+    await firmWhatsappNumbers(FIRM);
     await listFirmConversations(FIRM);
     await getFirmThread(FIRM, CONV, now);
     await sendFirmReply(FIRM, CONV, "hello", "c@firm.com", now);
