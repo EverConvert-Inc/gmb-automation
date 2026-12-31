@@ -80,6 +80,11 @@ export async function GET(req: Request) {
       customerId: client.googleAdsCustomerId,
       asOf: todayIsoEastern(),
       enabled: criteria.filter((c) => c.status === "ENABLED" && !c.negative).map((c) => c.serviceId),
+      // Full detail, to see which campaign/status each service comes from —
+      // the "enabled" list above diverges from the Business-Profile service
+      // types actually selected, and this shows where the phantom services
+      // originate (e.g. a stale pre-migration LOCAL_SERVICES campaign).
+      rows: criteria,
     });
   }
 
