@@ -344,6 +344,61 @@ export function LsaClientAdminCard(props: LsaClientAdminProps) {
 
       <Card>
         <CardHeader>
+          <CardTitle className="text-base">
+            Intake policy — automated message replies
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <Textarea
+            id="intakePolicy"
+            value={intakePolicyDraft}
+            onChange={(e) => {
+              setIntakePolicyDraft(e.target.value);
+              setIntakePolicyDirty(true);
+            }}
+            rows={6}
+            placeholder={
+              "We take: auto accidents, slip & fall, dog bites, workers' comp, wrongful death...\nWe do NOT take: assault & battery, medical malpractice, property-damage-only, criminal..."
+            }
+          />
+          <p className="text-xs text-muted-foreground">
+            Authoritative for the automated LSA{" "}
+            <span className="font-medium">Message replies</span>: a genuine lead
+            that fits this gets a &ldquo;we&apos;ll call you&rdquo; reply; one
+            that doesn&apos;t is politely declined so Google logs it as a bad
+            lead. Write it plainly — the matter types you take and the ones you
+            turn away. Google&apos;s LSA service list is not used for this (after
+            the PMax migration it reports the whole category, not what you
+            actually take). Leave blank and genuine leads are left for a human
+            instead of auto-answered.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                saveField(
+                  { intakePolicy: intakePolicyDraft.trim() },
+                  "Intake policy saved",
+                )
+                  .then(() => setIntakePolicyDirty(false))
+                  .catch((e) => toast.error((e as Error).message));
+              }}
+              disabled={pending || !intakePolicyDirty}
+            >
+              {intakePolicyDirty ? "Save intake policy" : "Saved"}
+            </Button>
+            {intakePolicyDirty && (
+              <span className="text-xs text-amber-800 dark:text-amber-400">
+                Unsaved changes
+              </span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle className="text-base">Google Ads</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
@@ -754,51 +809,6 @@ export function LsaClientAdminCard(props: LsaClientAdminProps) {
               {gmbFiltersDirty ? "Save GMB filters" : "Saved"}
             </Button>
             {gmbFiltersDirty && (
-              <span className="text-xs text-amber-800 dark:text-amber-400">
-                Unsaved changes
-              </span>
-            )}
-          </div>
-          <div>
-            <Label htmlFor="intakePolicy">Intake policy (what we take / decline)</Label>
-            <Textarea
-              id="intakePolicy"
-              value={intakePolicyDraft}
-              onChange={(e) => {
-                setIntakePolicyDraft(e.target.value);
-                setIntakePolicyDirty(true);
-              }}
-              rows={6}
-              placeholder={
-                "We take: auto accidents, slip & fall, dog bites, workers' comp, wrongful death...\nWe do NOT take: assault & battery, medical malpractice, property-damage-only, criminal..."
-              }
-            />
-            <p className="mt-1 text-xs text-muted-foreground">
-              Authoritative for the automated message replies (
-              <span className="font-medium">Message replies</span>): a genuine
-              lead that fits this gets a &ldquo;we&apos;ll call you&rdquo; reply;
-              one that doesn&apos;t is politely declined. Write it plainly — the
-              matter types you take and the ones you turn away. Google&apos;s
-              LSA service list is not used for this (after the PMax migration it
-              reports the whole category, not what you actually take). Leave
-              blank and genuine leads are left for a human instead of
-              auto-answered.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                saveField({ intakePolicy: intakePolicyDraft.trim() }, "Intake policy saved")
-                  .then(() => setIntakePolicyDirty(false))
-                  .catch((e) => toast.error((e as Error).message));
-              }}
-              disabled={pending || !intakePolicyDirty}
-            >
-              {intakePolicyDirty ? "Save intake policy" : "Saved"}
-            </Button>
-            {intakePolicyDirty && (
               <span className="text-xs text-amber-800 dark:text-amber-400">
                 Unsaved changes
               </span>

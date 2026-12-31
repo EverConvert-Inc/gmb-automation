@@ -37,9 +37,22 @@ export const DECLINE_REPLY =
   "Thanks for reaching out. Unfortunately this isn't a matter we're able to help " +
   "with, so we won't be able to assist you. We wish you the best of luck.";
 
-export function replyTextFor(action: ReplyAction): string | null {
-  if (action === "take") return TAKE_REPLY;
-  if (action === "decline") return DECLINE_REPLY;
+// The model renders the two canonical messages in the client's own language
+// (verbatim English when they wrote in English); `localized` carries those.
+// We fall back to the English original whenever the localized text is missing
+// or blank, so a translation failure degrades to a correct English reply
+// rather than an empty one.
+function cleanLocalized(v: string | null | undefined): string | null {
+  const s = (v ?? "").trim();
+  return s.length > 0 ? s : null;
+}
+
+export function replyTextFor(
+  action: ReplyAction,
+  localized?: { take?: string | null; decline?: string | null },
+): string | null {
+  if (action === "take") return cleanLocalized(localized?.take) ?? TAKE_REPLY;
+  if (action === "decline") return cleanLocalized(localized?.decline) ?? DECLINE_REPLY;
   return null; // skip -> no automatic reply
 }
 
@@ -59,6 +72,13 @@ export type ReplyClassification = {
   // GENUINE; judged by the model against the policy text, decision made in code.
   fitsIntake: IntakeFit;
   reasoning: string;
+  // The language the client wrote in (e.g. "English", "Spanish"), for display.
+  language: string;
+  // The two canonical replies rendered in the client's language. Blank (fall
+  // back to the English original) when the client wrote in English or the
+  // translation failed.
+  takeReply: string;
+  declineReply: string;
 };
 
 function normalizeFit(v: unknown): IntakeFit {
@@ -90,6 +110,9 @@ export function parseReplyClassification(raw: string): ReplyClassification | nul
     classification,
     fitsIntake: normalizeFit(o.fits_intake ?? o.fitsIntake),
     reasoning: String(o.reasoning ?? "").slice(0, 1000),
+    language: String(o.language ?? "English").slice(0, 40) || "English",
+    takeReply: String(o.take_reply ?? o.takeReply ?? "").slice(0, 800),
+    declineReply: String(o.decline_reply ?? o.declineReply ?? "").slice(0, 800),
   };
 }
 
@@ -113,15 +136,15 @@ export function decideReply(c: ReplyClassification): { action: ReplyAction; reas
 }
 
 function replySystemInstruction(intakePolicy: string): string {
-  return `You read a Local Services Ads message from a prospective client to a law firm and report what kind of contact it is and whether it matches what the firm takes. You do NOT write the reply.
+  return `You read a Local Services Ads message from a prospective client to a law firm and do three things: classify the contact, decide whether it is a matter the firm actually takes, and render the firm's fixed reply in the client's own language. The firm relies on this to stop auto-answering leads it can't help — a wrong "yes" wastes the intake team and tells Google a bad lead was a good one.
 
-The firm's intake policy — what they take and what they decline, in their own words:
+The firm's intake policy — the matters they take and the ones they decline, in their own words:
 """
 ${intakePolicy}
 """
 
 Return ONLY JSON:
-{"matter": "<short phrase of what the person wants>", "classification": "<GENUINE|SPAM|SOLICITATION|DUPLICATE|NOT_READY_TO_BOOK>", "fits_intake": "<yes|no|unclear>", "reasoning": "<one or two sentences>"}
+{"matter": "<short English phrase of what the person actually wants>", "classification": "<GENUINE|SPAM|SOLICITATION|DUPLICATE|NOT_READY_TO_BOOK>", "fits_intake": "<yes|no|unclear>", "language": "<language the client wrote in, e.g. English, Spanish>", "take_reply": "<the TAKE reply below, in the client's language>", "decline_reply": "<the DECLINE reply below, in the client's language>", "reasoning": "<one or two English sentences explaining the fit decision>"}
 
 classification:
 - GENUINE: a real prospective client describing their own matter.
@@ -130,11 +153,27 @@ classification:
 - DUPLICATE: an existing client, or an obvious repeat of an earlier contact.
 - NOT_READY_TO_BOOK: genuine, but explicitly not ready to engage.
 
-fits_intake (only meaningful when GENUINE) — judged ONLY against the policy above, never your own idea of what a law firm "should" take:
-- "yes": the matter is clearly something the policy says the firm takes.
-- "no": the matter is clearly something the policy excludes (wrong practice area, an excluded matter type, or outside what the policy allows).
-- "unclear": the message doesn't say enough to tell, or the policy doesn't address it.
-When torn between "yes" and "no", answer "unclear" — a human will handle those.`;
+fits_intake — only meaningful when GENUINE. Judge the WHOLE matter the client describes against the policy above, and nothing else:
+- First work out what actually happened from the client's own words: the kind of incident, whether the CLIENT themselves suffered a qualifying injury or harm, which side they are on (the injured person wanting to bring a claim, versus someone being sued / at fault / asking for a defense), and any other fact the policy cares about.
+- Then match that whole picture to the policy. An incident type appearing on the "take" list is NOT enough on its own.
+- Answer "no" when the matter is an excluded type, OR is missing something the firm requires (for an injury firm, the client has no actual injury — e.g. property-damage-only), OR the client is on a side the firm does not represent (e.g. a defendant being sued, when the firm acts for injured plaintiffs), OR it is otherwise outside the policy — EVEN IF the kind of incident is on the take list and EVEN IF the injuries sound severe.
+- When a matter matches both something taken and something excluded (e.g. a brutal beating that is also an assault the firm excludes), the EXCLUSION controls: answer "no".
+- Answer "yes" only when the matter clearly sits inside what the policy takes, with the required elements present and the client on the right side.
+- Answer "unclear" when the message doesn't say enough to tell, or the policy doesn't address it. When torn between "yes" and "no", answer "unclear" — a human handles those. Never guess "yes".
+
+Do NOT use Google's service or category label (shown in the prompt) to decide fit — those labels are frequently wrong and far too broad. They are at most a weak hint about topic; the client's own words govern.
+
+The firm has two fixed replies. Do not rewrite them or change what they promise — only translate them into the language the client used, naturally and faithfully, the way a native speaker would say it. If the client wrote in English, or you can't tell the language, return them verbatim in English and set language to "English".
+
+TAKE reply (English original):
+"""
+${TAKE_REPLY}
+"""
+
+DECLINE reply (English original):
+"""
+${DECLINE_REPLY}
+"""`;
 }
 
 function buildReplyPrompt(
@@ -143,10 +182,10 @@ function buildReplyPrompt(
   text: string,
 ): string {
   return [
-    `Lead service (Google's label): ${serviceId ?? "(none recorded)"}`,
-    `Lead category (Google's label): ${categoryId ?? "(none recorded)"}`,
+    `Google's service label (UNRELIABLE — do NOT use for the fit decision): ${serviceId ?? "(none recorded)"}`,
+    `Google's category label (UNRELIABLE — do NOT use for the fit decision): ${categoryId ?? "(none recorded)"}`,
     "",
-    "Customer's own message(s):",
+    "The client's own message(s) — judge the matter from THIS, in their words:",
     text,
   ].join("\n");
 }
@@ -175,6 +214,7 @@ export type ReplyDryRunResult = {
   matter: string | null;
   modelReasoning: string | null;
   proposedReply: string | null;
+  language: string | null;
   excerpt: string | null;
   notJudged: ReplyNotJudgedReason | null;
 };
@@ -285,6 +325,7 @@ export async function runReplyDryRun(
       matter: null as string | null,
       modelReasoning: null as string | null,
       proposedReply: null as string | null,
+      language: null as string | null,
       excerpt: null as string | null,
     };
 
@@ -330,7 +371,11 @@ export async function runReplyDryRun(
       classification: c.classification,
       matter: c.matter,
       modelReasoning: c.reasoning,
-      proposedReply: replyTextFor(decision.action),
+      proposedReply: replyTextFor(decision.action, {
+        take: c.takeReply,
+        decline: c.declineReply,
+      }),
+      language: c.language,
       excerpt: text.slice(0, 500),
       notJudged: null,
     });

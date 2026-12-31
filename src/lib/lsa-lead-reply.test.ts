@@ -15,6 +15,9 @@ function cls(over: Partial<ReplyClassification>): ReplyClassification {
     classification: "GENUINE",
     fitsIntake: "unclear",
     reasoning: "",
+    language: "English",
+    takeReply: "",
+    declineReply: "",
     ...over,
   };
 }
@@ -85,7 +88,26 @@ describe("parseReplyClassification", () => {
       classification: "GENUINE",
       fitsIntake: "yes",
       reasoning: "Rear-ended, hurt.",
+      language: "English",
+      takeReply: "",
+      declineReply: "",
     });
+  });
+
+  it("captures the detected language and the localized replies", () => {
+    const c = parseReplyClassification(
+      '{"classification":"GENUINE","fits_intake":"yes","language":"Spanish","take_reply":"Gracias por comunicarse, si podemos ayudar.","decline_reply":"Gracias por comunicarse, no podemos ayudar."}',
+    );
+    expect(c?.language).toBe("Spanish");
+    expect(c?.takeReply).toContain("Gracias");
+    expect(c?.declineReply).toContain("no podemos");
+  });
+
+  it("defaults language to English and leaves localized copy blank when absent", () => {
+    const c = parseReplyClassification('{"classification":"GENUINE","fits_intake":"yes"}');
+    expect(c?.language).toBe("English");
+    expect(c?.takeReply).toBe("");
+    expect(c?.declineReply).toBe("");
   });
 
   it("normalizes fits_intake and defaults the unknown to unclear", () => {
@@ -114,5 +136,24 @@ describe("replyTextFor", () => {
   it("only ever auto-replies on take or decline", () => {
     const actions: ReplyAction[] = ["take", "decline", "skip"];
     expect(actions.filter((a) => replyTextFor(a) !== null)).toEqual(["take", "decline"]);
+  });
+
+  it("uses the client's-language copy when the model provided it", () => {
+    expect(replyTextFor("take", { take: "Hola, si podemos ayudar." })).toBe(
+      "Hola, si podemos ayudar.",
+    );
+    expect(replyTextFor("decline", { decline: "Lo sentimos, no podemos ayudar." })).toBe(
+      "Lo sentimos, no podemos ayudar.",
+    );
+  });
+
+  it("falls back to the English original when the localized copy is blank or missing", () => {
+    expect(replyTextFor("take", { take: "   " })).toBe(TAKE_REPLY);
+    expect(replyTextFor("decline", {})).toBe(DECLINE_REPLY);
+    expect(replyTextFor("take")).toBe(TAKE_REPLY);
+  });
+
+  it("never replies on skip even when localized copy is supplied", () => {
+    expect(replyTextFor("skip", { take: "x", decline: "y" })).toBeNull();
   });
 });
