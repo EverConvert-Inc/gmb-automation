@@ -35,6 +35,23 @@ export async function GET(req: Request) {
   if (!checkCronAuth(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+
+  // ?list=true — just name the active, linked LSA clients and their customer
+  // ids so a caller can pick one. No Google / Gemini calls: the all-clients
+  // sweep is too heavy to finish inside the function limit, so runs are meant
+  // to be scoped to one customerId.
+  if (new URL(req.url).searchParams.get("list") === "true") {
+    const rows = await db.query.lsaClients.findMany({
+      where: and(
+        eq(lsaClients.isActive, true),
+        isNotNull(lsaClients.googleAdsCustomerId),
+        isNotNull(lsaClients.googleAdsOauthTokenId),
+      ),
+      columns: { name: true, slug: true, googleAdsCustomerId: true },
+    });
+    return NextResponse.json({ count: rows.length, clients: rows });
+  }
+
   if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json(
       { error: "GEMINI_API_KEY not set — nothing can be classified" },
