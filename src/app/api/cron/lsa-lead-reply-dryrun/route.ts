@@ -8,7 +8,7 @@ import {
   type ReplyDryRunCounts,
 } from "@/lib/lsa-lead-reply";
 import { decryptString } from "@/lib/crypto";
-import { pullLocalServiceCriteria } from "@/lib/google-ads";
+import { getCustomer, pullLocalServiceCriteria } from "@/lib/google-ads";
 import { daysAgoIsoEastern, todayIsoEastern } from "@/lib/date-utils";
 
 export const runtime = "nodejs";
@@ -86,6 +86,53 @@ export async function GET(req: Request) {
       // originate (e.g. a stale pre-migration LOCAL_SERVICES campaign).
       rows: criteria,
     });
+  }
+
+  // ?probe=<customer id> — raw campaign + local-service-criteria structure,
+  // to locate where the firm's SELECTED service types actually live (the
+  // system-generated LSA campaign carries the whole catalog; the migrated
+  // Pay-per-lead-PMax campaign may carry the real selection). Read-only.
+  const probeFor = new URL(req.url).searchParams.get("probe");
+  if (probeFor) {
+    const client = await db.query.lsaClients.findFirst({
+      where: eq(lsaClients.googleAdsCustomerId, probeFor),
+    });
+    if (!client?.googleAdsCustomerId || !client.googleAdsOauthTokenId) {
+      return NextResponse.json({ error: "no such linked LSA client" }, { status: 404 });
+    }
+    const cred = await db.query.oauthCredentials.findFirst({
+      where: eq(oauthCredentials.id, client.googleAdsOauthTokenId),
+    });
+    if (!cred) return NextResponse.json({ error: "oauth credential missing" }, { status: 404 });
+    const customer = getCustomer(
+      decryptString(cred.refreshTokenEncrypted),
+      client.googleAdsCustomerId,
+      client.loginCustomerId ?? undefined,
+    );
+    const out: Record<string, unknown> = { client: client.name, customerId: client.googleAdsCustomerId };
+    try {
+      out.campaigns = await customer.query(`
+        SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status
+        FROM campaign
+        WHERE campaign.advertising_channel_type IN ('LOCAL_SERVICES', 'PERFORMANCE_MAX')
+      `);
+    } catch (err) {
+      out.campaignsError = err instanceof Error ? err.message : String(err);
+    }
+    try {
+      out.criteria = await customer.query(`
+        SELECT
+          campaign.id, campaign.name, campaign.advertising_channel_type,
+          campaign_criterion.criterion_id, campaign_criterion.type,
+          campaign_criterion.status, campaign_criterion.negative,
+          campaign_criterion.local_service_id.service_id
+        FROM campaign_criterion
+        WHERE campaign.advertising_channel_type IN ('LOCAL_SERVICES', 'PERFORMANCE_MAX')
+      `);
+    } catch (err) {
+      out.criteriaError = err instanceof Error ? err.message : String(err);
+    }
+    return NextResponse.json(out);
   }
 
   if (!process.env.GEMINI_API_KEY) {
