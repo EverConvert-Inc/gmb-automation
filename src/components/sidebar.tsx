@@ -53,7 +53,17 @@ const items: readonly NavItem[] = [
       { href: "/ads/standards", label: "Standards" },
     ],
   },
-  { href: "/lsa", label: "LSA", icon: PhoneCall },
+  {
+    href: "/lsa",
+    label: "LSA",
+    icon: PhoneCall,
+    base: "/lsa",
+    children: [
+      { href: "/lsa", label: "Report", exact: true },
+      { href: "/lsa/replies", label: "Message replies" },
+      { href: "/lsa/clients", label: "Clients" },
+    ],
+  },
   { href: "/reddit", label: "Reddit", icon: MessagesSquare },
   { href: "/whatsapp", label: "WhatsApp", icon: MessageCircle },
   { href: "/call-quality", label: "Call Quality", icon: Gauge },

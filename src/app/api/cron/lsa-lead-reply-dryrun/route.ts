@@ -20,9 +20,10 @@ function checkCronAuth(req: Request): boolean {
 
 // DRY RUN ONLY. For every LSA MESSAGE lead in the window, produces the
 // take / decline / skip the auto-reply would make from the customer's own
-// message, plus the exact reply it would send. NOTHING is sent — neither
-// AppendLeadConversation nor any other Google write is called from here or
-// from anything it imports, and no rows are written.
+// message, plus the exact reply it would send, and stores each to
+// lsa_lead_replies (status "proposed") for review on /lsa/replies. NOTHING is
+// sent to Google — neither AppendLeadConversation nor any other Google write
+// is called from here or from anything it imports.
 //
 // Not registered in vercel.json (per the temporary-diagnostic pattern): it
 // costs Gemini tokens and reads legal intake messages, so it runs only when

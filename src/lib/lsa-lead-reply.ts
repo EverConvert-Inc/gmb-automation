@@ -24,11 +24,16 @@
 // the take/decline mapping on top.
 import { eq } from "drizzle-orm";
 import { db } from "./db/client";
-import { lsaClients, lsaServiceSnapshots, oauthCredentials } from "./db/schema";
+import {
+  lsaClients,
+  lsaLeadReplies,
+  lsaServiceSnapshots,
+  oauthCredentials,
+} from "./db/schema";
 import { decryptString } from "./crypto";
 import { getCustomer, pullLocalServiceCriteria } from "./google-ads";
-import { generateJson } from "./gemini";
-import { todayIsoEastern } from "./date-utils";
+import { generateJson, GEMINI_MODEL } from "./gemini";
+import { easternWallClockToDate, todayIsoEastern } from "./date-utils";
 import { parseClassification, type Classification } from "./lsa-lead-rating";
 
 export type ReplyAction = "take" | "decline" | "skip";
@@ -171,9 +176,13 @@ export type ReplyDryRunResult = {
   notJudged: ReplyNotJudgedReason | null;
 };
 
-// READ-ONLY. Pulls MESSAGE leads in the window, classifies each from the
-// customer's own text, and reports the take/decline/skip it would make plus
-// the reply it would send. No DB writes, no Google writes.
+// Pulls MESSAGE leads in the window, classifies each from the customer's own
+// text, and reports the take/decline/skip it would make plus the reply it
+// would send. Persists each decision to lsa_lead_replies (status "proposed")
+// so /lsa/replies can show it — NO Google write happens: AppendLeadConversation
+// is never called here. A re-run refreshes the decision but never clobbers a
+// row that has since been sent live (status / sent* are left untouched on
+// conflict).
 export async function runReplyDryRun(
   lsaClientId: string,
   opts: { fromDate: string; toDate: string; limit?: number },
@@ -363,6 +372,45 @@ export async function runReplyDryRun(
       excerpt: text.slice(0, 500),
       notJudged: null,
     });
+  }
+
+  // Persist every decision so /lsa/replies can show it. A write failure is
+  // recorded but never loses the computed result.
+  for (const r of results) {
+    const row = {
+      lsaClientId,
+      leadId: r.leadId,
+      leadCreatedAt: r.createdAt ? easternWallClockToDate(r.createdAt) : null,
+      leadType: "MESSAGE",
+      leadCharged: r.charged,
+      serviceId: r.serviceId,
+      categoryId: r.categoryId,
+      action: r.action,
+      reason: r.reason,
+      classification: r.classification,
+      requestedService: r.requestedService,
+      serviceWasEnabled: r.serviceWasEnabled,
+      modelReasoning: r.modelReasoning,
+      proposedReply: r.proposedReply,
+      evidenceExcerpt: r.excerpt,
+      notJudgedReason: r.notJudged,
+      model: GEMINI_MODEL,
+    };
+    try {
+      await db
+        .insert(lsaLeadReplies)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [lsaLeadReplies.lsaClientId, lsaLeadReplies.leadId],
+          // Refresh the decision; leave status / sent* alone so a re-run never
+          // overwrites a reply that has already gone out live.
+          set: { ...row, updatedAt: new Date() },
+        });
+    } catch (err) {
+      errors.push(
+        `persist ${r.leadId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   return { counts, errors, results };

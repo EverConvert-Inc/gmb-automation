@@ -1456,6 +1456,63 @@ export const lsaLeadRatingSubmissions = pgTable(
 
 export type LsaLeadRatingSubmission = typeof lsaLeadRatingSubmissions.$inferSelect;
 
+// Automated LSA message-reply decisions. The reply dry run writes one row per
+// MESSAGE lead: what it WOULD reply (take / decline / skip + the drafted
+// text) so it can be reviewed on /lsa/replies before anything is sent. When
+// the feature graduates to sending, the live columns (status / sentReply /
+// sentAt / sendError) record what actually went out via
+// LocalServicesLeadService.AppendLeadConversation. Separate from the rating
+// tables — a reply and a rating are different decisions about the same lead.
+export const lsaLeadReplies = pgTable(
+  "lsa_lead_replies",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    lsaClientId: uuid("lsa_client_id")
+      .notNull()
+      .references(() => lsaClients.id, { onDelete: "cascade" }),
+    // Google's local_services_lead.id, as text — int64 must not round-trip
+    // through a JS number.
+    leadId: text("lead_id").notNull(),
+    leadCreatedAt: timestamp("lead_created_at", { withTimezone: true }),
+    leadType: text("lead_type"),
+    leadCharged: boolean("lead_charged"),
+    serviceId: text("service_id"),
+    categoryId: text("category_id"),
+    // "take" | "decline" | "skip", or null when the lead could not be judged.
+    action: text("action"),
+    // Why that action, e.g. "service_enabled", "service_not_offered", "spam".
+    reason: text("reason"),
+    // GENUINE | SPAM | SOLICITATION | DUPLICATE | NOT_READY_TO_BOOK.
+    classification: text("classification"),
+    requestedService: text("requested_service"),
+    serviceWasEnabled: boolean("service_was_enabled"),
+    modelReasoning: text("model_reasoning"),
+    // What the reply WOULD say. Null on skip / not-judged.
+    proposedReply: text("proposed_reply"),
+    // A short excerpt of the customer's own message(s) — enough to review the
+    // decision, never the whole conversation (legal intake content).
+    evidenceExcerpt: text("evidence_excerpt"),
+    // Set when no decision could be produced: "no_message",
+    // "no_service_snapshot", "model_error", "model_unparseable".
+    notJudgedReason: text("not_judged_reason"),
+    model: text("model"),
+    // Live send state. "proposed" until the feature sends: then "sent",
+    // "failed", or "skipped" (a skip is never sent).
+    status: text("status").notNull().default("proposed"),
+    sentReply: text("sent_reply"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    sendError: text("send_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniq: unique("lsa_lead_replies_unique").on(t.lsaClientId, t.leadId),
+    clientIdx: index("lsa_lead_replies_client_idx").on(t.lsaClientId),
+  }),
+);
+
+export type LsaLeadReply = typeof lsaLeadReplies.$inferSelect;
+
 // One row per (lsa_client, date), merging leads + cost + CallRail in a
 // single write from the sync itself — unlike the PPC tables (ppc_ads_daily /
 // ppc_campaigns / ppc_callrail_daily), which are joined at report-query

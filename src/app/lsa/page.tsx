@@ -120,6 +120,9 @@ export default async function LsaReportPage({
           <SyncLsaNowButton from={from} to={to} />
           <EmailLsaReportButton from={from} to={to} />
           <LsaBadLeadsButton from={from} to={to} />
+          <Link href="/lsa/replies" className={buttonClasses("outline")}>
+            <MessageSquare className="mr-2 h-4 w-4" /> Message replies
+          </Link>
           <Link href="/lsa/clients" className={buttonClasses("outline")}>
             <SettingsIcon className="mr-2 h-4 w-4" /> Manage LSA clients
           </Link>

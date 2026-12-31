@@ -526,6 +526,13 @@
       "when": 1798663619622,
       "tag": "0074_whatsapp_portal_read",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1798748695291,
+      "tag": "0075_glamorous_carnage",
+      "breakpoints": true
     }
   ]
 }
