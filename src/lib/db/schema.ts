@@ -1257,6 +1257,14 @@ export const lsaClients = pgTable(
     // injury clients but not a criminal defence firm, so it is per client
     // rather than inferred from the category.
     leadQualificationDefinition: text("lead_qualification_definition"),
+    // Per-firm intake policy — what matters the firm takes and declines, in
+    // their own words. AUTHORITATIVE for the automated message-reply
+    // take/decline (src/lib/lsa-lead-reply.ts). Google's LSA service list is
+    // deliberately not used for this: after the LSA->PMax migration the Ads
+    // API returns the whole category catalog, not the firm's selection, so it
+    // over-reports. Null/empty = not configured, and the reply bot skips
+    // genuine matters rather than guess take vs decline.
+    intakePolicy: text("intake_policy"),
     // Allowlist for automated lead rating. FALSE for every client until
     // explicitly enabled, so widening the rollout is a config change rather
     // than a deploy, and a newly added client can never be swept in.

@@ -1,48 +1,31 @@
 // Dry run for automated LSA message replies. NOTHING in this file calls
-// AppendLeadConversation — it records what it WOULD reply so the take/decline
-// decision can be checked before any message is actually sent.
+// AppendLeadConversation — it records what it WOULD reply, stored to
+// lsa_lead_replies (status "proposed"), so the take/decline decision can be
+// reviewed on /lsa/replies before anything is sent.
 //
-// This is the EASY half of lead rating. A MESSAGE lead already carries the
-// customer's own text in its conversation, so there is no call to find, no
-// transcript to wait on, and no time-matching — all the fragile machinery in
-// lsa-lead-rating.ts exists only because a call has no text. Here the message
-// IS the evidence.
+// A MESSAGE lead carries the customer's own text in its conversation, so the
+// message IS the evidence — no call to find, no transcript, no matching.
 //
-// The decision is one read: does the person's intent line up with (a) what
-// the account has switched on (the enabled-services snapshot) and (b) what
-// the firm takes (leadQualificationDefinition, consulted only when the
-// service can't be identified). From that:
-//   - take    -> we can help; tell them we'll call ASAP.
-//   - decline -> out of scope, or spam/solicitation; a plain "we can't help",
-//                which also tells Google it was a bad lead instead of leaving
-//                it to sit.
-//   - skip    -> can't tell, existing client, or genuine-but-not-ready; left
-//                for a human rather than auto-answered.
-//
-// The classifier (service + GENUINE/SPAM/… taxonomy) is shared with rating so
-// the two can never drift: this file imports parseClassification and only adds
-// the take/decline mapping on top.
+// AUTHORITY = the firm's own intake policy (lsaClients.intakePolicy), in their
+// own words: what matters they take and what they decline. Google's LSA
+// service list is deliberately NOT used. After the LSA->PMax migration the Ads
+// API returns the whole category CATALOG (every service in the category, all
+// flagged enabled) off a now-paused campaign, not the firm's actual selection
+// — confirmed live against a real account — so it over-reports and would make
+// the bot "take" matters the firm declines (e.g. assault). The policy is the
+// source of truth; a firm with no policy configured is skipped, never guessed.
 import { eq } from "drizzle-orm";
 import { db } from "./db/client";
-import {
-  lsaClients,
-  lsaLeadReplies,
-  lsaServiceSnapshots,
-  oauthCredentials,
-} from "./db/schema";
+import { lsaClients, lsaLeadReplies, oauthCredentials } from "./db/schema";
 import { decryptString } from "./crypto";
-import { getCustomer, pullLocalServiceCriteria } from "./google-ads";
+import { getCustomer } from "./google-ads";
 import { generateJson, GEMINI_MODEL } from "./gemini";
-import { easternWallClockToDate, todayIsoEastern } from "./date-utils";
-import { parseClassification, type Classification } from "./lsa-lead-rating";
+import { easternWallClockToDate } from "./date-utils";
 
 export type ReplyAction = "take" | "decline" | "skip";
+export type IntakeFit = "yes" | "no" | "unclear";
 
-export type ReplyNotJudgedReason =
-  | "no_message"
-  | "no_service_snapshot"
-  | "model_error"
-  | "model_unparseable";
+export type ReplyNotJudgedReason = "no_message" | "model_error" | "model_unparseable";
 
 // Generic, firm-neutral v1 copy. Per-firm name / phone / tone is a later
 // refinement — these are deliberately safe to send to anyone.
@@ -60,76 +43,98 @@ export function replyTextFor(action: ReplyAction): string | null {
   return null; // skip -> no automatic reply
 }
 
-// The take/decline/skip rule, built on the same understanding rating produces.
-// Mirrors decideRating's structure, but the OUTPUT is the opposite emphasis:
-// rating deliberately ignores whether the firm takes the case, whereas a reply
-// turns entirely on it.
-export function decideReply(
-  c: Classification,
-  enabledServiceIds: string[],
-): { action: ReplyAction; reason: string } {
+const VALID_CLASSIFICATIONS = new Set([
+  "GENUINE",
+  "SPAM",
+  "SOLICITATION",
+  "DUPLICATE",
+  "NOT_READY_TO_BOOK",
+]);
+
+export type ReplyClassification = {
+  // A short phrase of what the person wants.
+  matter: string;
+  classification: string;
+  // Whether the matter fits the firm's intake policy. Only meaningful for
+  // GENUINE; judged by the model against the policy text, decision made in code.
+  fitsIntake: IntakeFit;
+  reasoning: string;
+};
+
+function normalizeFit(v: unknown): IntakeFit {
+  const s = String(v ?? "").toLowerCase().trim();
+  if (s === "yes" || s === "true") return "yes";
+  if (s === "no" || s === "false") return "no";
+  return "unclear";
+}
+
+export function parseReplyClassification(raw: string): ReplyClassification | null {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    try {
+      obj = JSON.parse(m[0]);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== "object") return null;
+  const o = obj as Record<string, unknown>;
+  const classification = String(o.classification ?? "").toUpperCase();
+  if (!VALID_CLASSIFICATIONS.has(classification)) return null;
+  return {
+    matter: String(o.matter ?? "").slice(0, 300),
+    classification,
+    fitsIntake: normalizeFit(o.fits_intake ?? o.fitsIntake),
+    reasoning: String(o.reasoning ?? "").slice(0, 1000),
+  };
+}
+
+// The take/decline/skip rule. The model identifies the contact and whether it
+// fits the firm's policy; this code owns the decision so it stays auditable.
+export function decideReply(c: ReplyClassification): { action: ReplyAction; reason: string } {
   switch (c.classification) {
     case "SPAM":
       return { action: "decline", reason: "spam" };
     case "SOLICITATION":
       return { action: "decline", reason: "solicitation" };
-    // An existing client or an obvious repeat: a canned take/decline is the
-    // wrong answer, so hand it to a human.
     case "DUPLICATE":
       return { action: "skip", reason: "duplicate_or_existing_client" };
-    // Genuine but explicitly not ready — firing "we can't help" would be
-    // wrong and "we'll call you ASAP" presumptuous. Leave it.
     case "NOT_READY_TO_BOOK":
       return { action: "skip", reason: "genuine_not_ready" };
   }
-  // GENUINE from here.
-  const svc = c.requestedService.toUpperCase();
-  if (svc === "UNKNOWN") {
-    // Service can't be identified — the only place the firm's own definition
-    // applies. If it clearly meets what they take, help; otherwise don't
-    // guess, leave it for a human.
-    return c.meetsClientDefinition
-      ? { action: "take", reason: "genuine_meets_client_definition" }
-      : { action: "skip", reason: "service_unclear" };
-  }
-  if (svc === "OTHER_NOT_LISTED") {
-    return { action: "decline", reason: "service_not_offered" };
-  }
-  return enabledServiceIds.includes(c.requestedService)
-    ? { action: "take", reason: "service_enabled" }
-    : { action: "decline", reason: "service_not_enabled" };
+  // GENUINE — turns entirely on whether it fits what the firm takes.
+  if (c.fitsIntake === "yes") return { action: "take", reason: "fits_intake" };
+  if (c.fitsIntake === "no") return { action: "decline", reason: "outside_intake" };
+  return { action: "skip", reason: "intake_unclear" };
 }
 
-function replySystemInstruction(
-  enabledServiceIds: string[],
-  qualificationDefinition: string | null,
-): string {
-  return `You read a Local Services Ads message from a prospective client to a law firm and report TWO things. You do NOT write the reply and you do NOT decide whether the firm takes the matter.
+function replySystemInstruction(intakePolicy: string): string {
+  return `You read a Local Services Ads message from a prospective client to a law firm and report what kind of contact it is and whether it matches what the firm takes. You do NOT write the reply.
 
-The firm had exactly these services switched on when this message arrived:
-${enabledServiceIds.map((s) => `- ${s}`).join("\n")}
+The firm's intake policy — what they take and what they decline, in their own words:
+"""
+${intakePolicy}
+"""
 
 Return ONLY JSON:
-{"requested_service": "<one id from the list above, or OTHER_NOT_LISTED, or UNKNOWN>", "classification": "<GENUINE|SPAM|SOLICITATION|DUPLICATE|NOT_READY_TO_BOOK>", "meets_client_definition": <true|false>, "used_label_as_hint": <true|false>, "reasoning": "<one or two sentences>"}
-
-requested_service: which of the listed services the person was asking about. Use the id exactly as written above. Use OTHER_NOT_LISTED when they clearly want a legal matter that is not in the list. Use UNKNOWN when the message is too thin to tell.
-
-"Lead service" is Google's own label for the lead. If the message names the service, use the message. If it doesn't, you may fall back on Google's label.
-
-used_label_as_hint: true when you used Google's label because the message did not name the service; false when the message itself named it.
-
-meets_client_definition: ${
-    qualificationDefinition
-      ? `true when the message meets this firm's own definition of a matter they take, false otherwise.\n\nThe firm's definition:\n"""\n${qualificationDefinition}\n"""\n\nJudge this independently of requested_service — it is consulted only when the service cannot be identified.`
-      : "always false — this firm has no definition configured."
-  }
+{"matter": "<short phrase of what the person wants>", "classification": "<GENUINE|SPAM|SOLICITATION|DUPLICATE|NOT_READY_TO_BOOK>", "fits_intake": "<yes|no|unclear>", "reasoning": "<one or two sentences>"}
 
 classification:
 - GENUINE: a real prospective client describing their own matter.
 - SPAM: robocall, silence, gibberish, or an obvious automated message.
 - SOLICITATION: someone selling something TO the firm.
 - DUPLICATE: an existing client, or an obvious repeat of an earlier contact.
-- NOT_READY_TO_BOOK: genuine, but explicitly not ready to engage.`;
+- NOT_READY_TO_BOOK: genuine, but explicitly not ready to engage.
+
+fits_intake (only meaningful when GENUINE) — judged ONLY against the policy above, never your own idea of what a law firm "should" take:
+- "yes": the matter is clearly something the policy says the firm takes.
+- "no": the matter is clearly something the policy excludes (wrong practice area, an excluded matter type, or outside what the policy allows).
+- "unclear": the message doesn't say enough to tell, or the policy doesn't address it.
+When torn between "yes" and "no", answer "unclear" — a human will handle those.`;
 }
 
 function buildReplyPrompt(
@@ -138,8 +143,8 @@ function buildReplyPrompt(
   text: string,
 ): string {
   return [
-    `Lead service: ${serviceId ?? "(none recorded)"}`,
-    `Lead category: ${categoryId ?? "(none recorded)"}`,
+    `Lead service (Google's label): ${serviceId ?? "(none recorded)"}`,
+    `Lead category (Google's label): ${categoryId ?? "(none recorded)"}`,
     "",
     "Customer's own message(s):",
     text,
@@ -167,22 +172,18 @@ export type ReplyDryRunResult = {
   action: ReplyAction | null;
   reason: string | null;
   classification: string | null;
-  requestedService: string | null;
-  serviceWasEnabled: boolean | null;
+  matter: string | null;
   modelReasoning: string | null;
-  // What WOULD be sent. Never actually sent from this module.
   proposedReply: string | null;
   excerpt: string | null;
   notJudged: ReplyNotJudgedReason | null;
 };
 
 // Pulls MESSAGE leads in the window, classifies each from the customer's own
-// text, and reports the take/decline/skip it would make plus the reply it
-// would send. Persists each decision to lsa_lead_replies (status "proposed")
-// so /lsa/replies can show it — NO Google write happens: AppendLeadConversation
-// is never called here. A re-run refreshes the decision but never clobbers a
-// row that has since been sent live (status / sent* are left untouched on
-// conflict).
+// text against the firm's intake policy, and reports + persists the
+// take/decline/skip it would make. NO Google write happens: the leads are
+// read, but AppendLeadConversation is never called, and a re-run never
+// clobbers a row already sent live (status / sent* untouched on conflict).
 export async function runReplyDryRun(
   lsaClientId: string,
   opts: { fromDate: string; toDate: string; limit?: number },
@@ -201,15 +202,15 @@ export async function runReplyDryRun(
     where: eq(oauthCredentials.id, client.googleAdsOauthTokenId),
   });
   if (!cred) return { counts, errors: ["oauth credential missing"], results };
-  const refresh = decryptString(cred.refreshTokenEncrypted);
   const customer = getCustomer(
-    refresh,
+    decryptString(cred.refreshTokenEncrypted),
     client.googleAdsCustomerId,
     client.loginCustomerId ?? undefined,
   );
 
-  // MESSAGE leads only — AppendLeadConversation (and a text reply) only apply
-  // to message leads. Call leads are rating's problem, not this one.
+  const policy = client.intakePolicy?.trim() || null;
+
+  // MESSAGE leads only — a text reply only applies to message leads.
   const leadRows = (await customer.query(`
     SELECT
       local_services_lead.id,
@@ -263,42 +264,12 @@ export async function runReplyDryRun(
     errors.push(`conversation pull: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // Enabled services AS OF each lead's own date. campaign_criterion only ever
-  // returns current state, so today's list says nothing about an older lead —
-  // that is why the snapshot exists. Today's leads have no snapshot yet (the
-  // daily sync writes yesterday's), so read today's list live. Unlike the
-  // rating run, this grader does NOT persist that read: it stays read-only.
-  const today = todayIsoEastern();
-  let liveEnabled: string[] | null = null;
-  try {
-    const criteria = await pullLocalServiceCriteria(
-      refresh,
-      client.googleAdsCustomerId,
-      client.loginCustomerId ?? undefined,
-    );
-    const enabledNow = criteria.filter((c) => c.status === "ENABLED" && !c.negative);
-    if (enabledNow.length > 0) liveEnabled = enabledNow.map((c) => c.serviceId);
-  } catch (err) {
-    errors.push(`live criteria: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const snapshotByDate = new Map<string, string[]>();
-  const snapRows = await db
-    .select()
-    .from(lsaServiceSnapshots)
-    .where(eq(lsaServiceSnapshots.lsaClientId, lsaClientId));
-  for (const r of snapRows) {
-    if (!r.criteriaAvailable) continue;
-    snapshotByDate.set(String(r.date), r.enabledServiceIds);
-  }
-
   const bump = (reason: ReplyNotJudgedReason) => {
     counts.notJudged[reason] = (counts.notJudged[reason] ?? 0) + 1;
   };
 
   for (const l of leads) {
     const createdAt = String(l.creation_date_time ?? "");
-    const leadDate = createdAt.slice(0, 10);
     const charged = typeof l.lead_charged === "boolean" ? l.lead_charged : null;
     const serviceId = (l.service_id as string | null) ?? null;
     const categoryId = (l.category_id as string | null) ?? null;
@@ -311,8 +282,7 @@ export async function runReplyDryRun(
       action: null as ReplyAction | null,
       reason: null as string | null,
       classification: null as string | null,
-      requestedService: null as string | null,
-      serviceWasEnabled: null as boolean | null,
+      matter: null as string | null,
       modelReasoning: null as string | null,
       proposedReply: null as string | null,
       excerpt: null as string | null,
@@ -326,18 +296,8 @@ export async function runReplyDryRun(
       continue;
     }
 
-    const enabled =
-      leadDate === today
-        ? (liveEnabled ?? snapshotByDate.get(leadDate))
-        : snapshotByDate.get(leadDate);
-    if (!enabled) {
-      bump("no_service_snapshot");
-      results.push({ ...base, excerpt: text.slice(0, 500), notJudged: "no_service_snapshot" });
-      continue;
-    }
-
     const res = await generateJson(
-      replySystemInstruction(enabled, client.leadQualificationDefinition),
+      replySystemInstruction(policy ?? "(No intake policy has been configured for this firm.)"),
       buildReplyPrompt(serviceId, categoryId, text),
     );
     if (!res.ok) {
@@ -346,29 +306,31 @@ export async function runReplyDryRun(
       results.push({ ...base, excerpt: text.slice(0, 500), notJudged: "model_error" });
       continue;
     }
-    const c = parseClassification(res.text);
+    const c = parseReplyClassification(res.text);
     if (!c) {
       bump("model_unparseable");
       results.push({ ...base, excerpt: text.slice(0, 500), notJudged: "model_unparseable" });
       continue;
     }
 
-    const { action, reason } = decideReply(c, enabled);
-    counts[action] += 1;
-    const svc = c.requestedService.toUpperCase();
-    const serviceWasEnabled =
-      c.classification === "GENUINE" && svc !== "UNKNOWN" && svc !== "OTHER_NOT_LISTED"
-        ? enabled.includes(c.requestedService)
-        : null;
+    // Without a policy we can classify spam etc., but must never decide
+    // take/decline on a genuine matter — that is exactly what the policy is
+    // for. Flag it for configuration instead of guessing.
+    let decision: { action: ReplyAction; reason: string };
+    if (!policy && c.classification === "GENUINE") {
+      decision = { action: "skip", reason: "no_intake_policy" };
+    } else {
+      decision = decideReply(c);
+    }
+    counts[decision.action] += 1;
     results.push({
       ...base,
-      action,
-      reason,
+      action: decision.action,
+      reason: decision.reason,
       classification: c.classification,
-      requestedService: c.requestedService,
-      serviceWasEnabled,
+      matter: c.matter,
       modelReasoning: c.reasoning,
-      proposedReply: replyTextFor(action),
+      proposedReply: replyTextFor(decision.action),
       excerpt: text.slice(0, 500),
       notJudged: null,
     });
@@ -388,8 +350,9 @@ export async function runReplyDryRun(
       action: r.action,
       reason: r.reason,
       classification: r.classification,
-      requestedService: r.requestedService,
-      serviceWasEnabled: r.serviceWasEnabled,
+      // The matter phrase lives in requested_service (generic text column).
+      requestedService: r.matter,
+      serviceWasEnabled: null,
       modelReasoning: r.modelReasoning,
       proposedReply: r.proposedReply,
       evidenceExcerpt: r.excerpt,
@@ -402,8 +365,6 @@ export async function runReplyDryRun(
         .values(row)
         .onConflictDoUpdate({
           target: [lsaLeadReplies.lsaClientId, lsaLeadReplies.leadId],
-          // Refresh the decision; leave status / sent* alone so a re-run never
-          // overwrites a reply that has already gone out live.
           set: { ...row, updatedAt: new Date() },
         });
     } catch (err) {

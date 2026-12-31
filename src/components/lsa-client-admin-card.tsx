@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ComboBox } from "@/components/ui/combobox";
-import { Input, Label, Select } from "@/components/ui/form";
+import { Input, Label, Select, Textarea } from "@/components/ui/form";
 import { CallrailWebhookSecretField } from "@/components/callrail-webhook-secret-field";
 import { US_STATES } from "@/lib/us-states";
 
@@ -36,6 +36,7 @@ export type LsaClientAdminProps = {
   signedCaseTag: string;
   signedCaseNameFilters: string[];
   gmbCallrailNameFilters: string[];
+  intakePolicy: string | null;
   lastAdsSyncAt: Date | null;
   lastCallrailSyncAt: Date | null;
   lastSyncError: string | null;
@@ -94,6 +95,8 @@ export function LsaClientAdminCard(props: LsaClientAdminProps) {
     props.gmbCallrailNameFilters.join(", "),
   );
   const [gmbFiltersDirty, setGmbFiltersDirty] = useState(false);
+  const [intakePolicyDraft, setIntakePolicyDraft] = useState(props.intakePolicy ?? "");
+  const [intakePolicyDirty, setIntakePolicyDirty] = useState(false);
   const [companyDraft, setCompanyDraft] = useState(props.callrailCompanyId ?? "");
 
   async function saveField(body: Record<string, unknown>, successMsg: string) {
@@ -751,6 +754,51 @@ export function LsaClientAdminCard(props: LsaClientAdminProps) {
               {gmbFiltersDirty ? "Save GMB filters" : "Saved"}
             </Button>
             {gmbFiltersDirty && (
+              <span className="text-xs text-amber-800 dark:text-amber-400">
+                Unsaved changes
+              </span>
+            )}
+          </div>
+          <div>
+            <Label htmlFor="intakePolicy">Intake policy (what we take / decline)</Label>
+            <Textarea
+              id="intakePolicy"
+              value={intakePolicyDraft}
+              onChange={(e) => {
+                setIntakePolicyDraft(e.target.value);
+                setIntakePolicyDirty(true);
+              }}
+              rows={6}
+              placeholder={
+                "We take: auto accidents, slip & fall, dog bites, workers' comp, wrongful death...\nWe do NOT take: assault & battery, medical malpractice, property-damage-only, criminal..."
+              }
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Authoritative for the automated message replies (
+              <span className="font-medium">Message replies</span>): a genuine
+              lead that fits this gets a &ldquo;we&apos;ll call you&rdquo; reply;
+              one that doesn&apos;t is politely declined. Write it plainly — the
+              matter types you take and the ones you turn away. Google&apos;s
+              LSA service list is not used for this (after the PMax migration it
+              reports the whole category, not what you actually take). Leave
+              blank and genuine leads are left for a human instead of
+              auto-answered.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                saveField({ intakePolicy: intakePolicyDraft.trim() }, "Intake policy saved")
+                  .then(() => setIntakePolicyDirty(false))
+                  .catch((e) => toast.error((e as Error).message));
+              }}
+              disabled={pending || !intakePolicyDirty}
+            >
+              {intakePolicyDirty ? "Save intake policy" : "Saved"}
+            </Button>
+            {intakePolicyDirty && (
               <span className="text-xs text-amber-800 dark:text-amber-400">
                 Unsaved changes
               </span>

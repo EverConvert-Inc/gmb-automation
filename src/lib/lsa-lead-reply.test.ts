@@ -1,90 +1,106 @@
 import { describe, expect, it } from "vitest";
 import {
   decideReply,
+  parseReplyClassification,
   replyTextFor,
   TAKE_REPLY,
   DECLINE_REPLY,
   type ReplyAction,
+  type ReplyClassification,
 } from "./lsa-lead-reply";
-import type { Classification } from "./lsa-lead-rating";
 
-function cls(over: Partial<Classification>): Classification {
+function cls(over: Partial<ReplyClassification>): ReplyClassification {
   return {
-    requestedService: "UNKNOWN",
+    matter: "",
     classification: "GENUINE",
-    meetsClientDefinition: false,
-    usedLabelHint: false,
+    fitsIntake: "unclear",
     reasoning: "",
     ...over,
   };
 }
 
-const ENABLED = ["auto_accidents", "slip_and_fall"];
-
 describe("decideReply", () => {
-  it("takes a genuine lead whose service is switched on", () => {
-    const d = decideReply(cls({ classification: "GENUINE", requestedService: "auto_accidents" }), ENABLED);
-    expect(d).toEqual({ action: "take", reason: "service_enabled" });
+  it("takes a genuine matter that fits the firm's intake policy", () => {
+    expect(decideReply(cls({ classification: "GENUINE", fitsIntake: "yes" }))).toEqual({
+      action: "take",
+      reason: "fits_intake",
+    });
   });
 
-  it("declines a genuine lead whose service is NOT switched on", () => {
-    const d = decideReply(cls({ classification: "GENUINE", requestedService: "slip_and_fall" }), ["auto_accidents"]);
-    expect(d).toEqual({ action: "decline", reason: "service_not_enabled" });
+  it("declines a genuine matter the policy excludes", () => {
+    expect(decideReply(cls({ classification: "GENUINE", fitsIntake: "no" }))).toEqual({
+      action: "decline",
+      reason: "outside_intake",
+    });
   });
 
-  it("declines a genuine legal matter the firm does not offer at all", () => {
-    const d = decideReply(cls({ classification: "GENUINE", requestedService: "OTHER_NOT_LISTED" }), ENABLED);
-    expect(d).toEqual({ action: "decline", reason: "service_not_offered" });
+  it("skips a genuine matter the policy can't resolve", () => {
+    expect(decideReply(cls({ classification: "GENUINE", fitsIntake: "unclear" }))).toEqual({
+      action: "skip",
+      reason: "intake_unclear",
+    });
   });
 
   it("declines spam so Google sees it was a bad lead", () => {
-    expect(decideReply(cls({ classification: "SPAM" }), ENABLED)).toEqual({
+    expect(decideReply(cls({ classification: "SPAM" }))).toEqual({
       action: "decline",
       reason: "spam",
     });
   });
 
   it("declines a solicitation", () => {
-    expect(decideReply(cls({ classification: "SOLICITATION" }), ENABLED)).toEqual({
+    expect(decideReply(cls({ classification: "SOLICITATION" }))).toEqual({
       action: "decline",
       reason: "solicitation",
     });
   });
 
-  it("takes an unidentifiable service only when it meets the firm's definition", () => {
-    expect(
-      decideReply(cls({ requestedService: "UNKNOWN", meetsClientDefinition: true }), ENABLED),
-    ).toEqual({ action: "take", reason: "genuine_meets_client_definition" });
-  });
-
-  it("skips an unidentifiable service that does not meet the firm's definition", () => {
-    expect(
-      decideReply(cls({ requestedService: "UNKNOWN", meetsClientDefinition: false }), ENABLED),
-    ).toEqual({ action: "skip", reason: "service_unclear" });
-  });
-
-  it("skips a duplicate / existing client rather than canning a reply", () => {
-    expect(decideReply(cls({ classification: "DUPLICATE" }), ENABLED)).toEqual({
+  it("skips a duplicate / existing client", () => {
+    expect(decideReply(cls({ classification: "DUPLICATE" }))).toEqual({
       action: "skip",
       reason: "duplicate_or_existing_client",
     });
   });
 
   it("skips a genuine-but-not-ready lead", () => {
-    expect(decideReply(cls({ classification: "NOT_READY_TO_BOOK" }), ENABLED)).toEqual({
+    expect(decideReply(cls({ classification: "NOT_READY_TO_BOOK" }))).toEqual({
       action: "skip",
       reason: "genuine_not_ready",
     });
   });
 
-  it("does not let an enabled service rescue a spam message", () => {
-    // Even if the model tagged a service, SPAM/SOLICITATION win — the firm
-    // never wants to engage those.
-    const d = decideReply(
-      cls({ classification: "SPAM", requestedService: "auto_accidents" }),
-      ENABLED,
+  it("never lets intake-fit rescue spam", () => {
+    // Even if the model marked fits_intake yes, SPAM wins.
+    expect(decideReply(cls({ classification: "SPAM", fitsIntake: "yes" })).action).toBe("decline");
+  });
+});
+
+describe("parseReplyClassification", () => {
+  it("parses a well-formed verdict", () => {
+    const c = parseReplyClassification(
+      '{"matter":"car wreck with injuries","classification":"GENUINE","fits_intake":"yes","reasoning":"Rear-ended, hurt."}',
     );
-    expect(d.action).toBe("decline");
+    expect(c).toEqual({
+      matter: "car wreck with injuries",
+      classification: "GENUINE",
+      fitsIntake: "yes",
+      reasoning: "Rear-ended, hurt.",
+    });
+  });
+
+  it("normalizes fits_intake and defaults the unknown to unclear", () => {
+    expect(parseReplyClassification('{"classification":"GENUINE","fits_intake":"NO"}')?.fitsIntake).toBe("no");
+    expect(parseReplyClassification('{"classification":"GENUINE"}')?.fitsIntake).toBe("unclear");
+    expect(parseReplyClassification('{"classification":"GENUINE","fits_intake":"maybe"}')?.fitsIntake).toBe("unclear");
+  });
+
+  it("rejects an invalid classification", () => {
+    expect(parseReplyClassification('{"classification":"TAKE_IT"}')).toBeNull();
+  });
+
+  it("extracts JSON embedded in surrounding text", () => {
+    const c = parseReplyClassification('ok: {"classification":"SPAM","fits_intake":"unclear"} done');
+    expect(c?.classification).toBe("SPAM");
   });
 });
 
@@ -97,7 +113,6 @@ describe("replyTextFor", () => {
 
   it("only ever auto-replies on take or decline", () => {
     const actions: ReplyAction[] = ["take", "decline", "skip"];
-    const replied = actions.filter((a) => replyTextFor(a) !== null);
-    expect(replied).toEqual(["take", "decline"]);
+    expect(actions.filter((a) => replyTextFor(a) !== null)).toEqual(["take", "decline"]);
   });
 });

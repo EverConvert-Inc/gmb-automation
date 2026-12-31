@@ -1,0 +1,1 @@
+ALTER TABLE "lsa_clients" ADD COLUMN "intake_policy" text;

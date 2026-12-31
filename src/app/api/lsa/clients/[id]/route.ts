@@ -20,6 +20,9 @@ const PatchBody = z
     signedCaseTag: z.string().min(1).optional(),
     signedCaseNameFilters: z.array(z.string().min(1)).optional(),
     gmbCallrailNameFilters: z.array(z.string().min(1)).optional(),
+    // Per-firm intake policy — authoritative for the auto-reply take/decline.
+    // Empty string clears it (treated as "not configured").
+    intakePolicy: z.string().nullable().optional(),
     // Not nullable — every client gets a state at creation now, so editing
     // it means picking a different valid one, not clearing it.
     state: z.string().refine(isUsStateCode, "must be a valid US state code").optional(),

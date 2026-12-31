@@ -171,6 +171,7 @@ export default async function LsaClientDetailPage({
         signedCaseTag={row.signedCaseTag}
         signedCaseNameFilters={row.signedCaseNameFilters}
         gmbCallrailNameFilters={row.gmbCallrailNameFilters}
+        intakePolicy={row.intakePolicy}
         lastAdsSyncAt={row.lastAdsSyncAt}
         lastCallrailSyncAt={row.lastCallrailSyncAt}
         lastSyncError={row.lastSyncError}
