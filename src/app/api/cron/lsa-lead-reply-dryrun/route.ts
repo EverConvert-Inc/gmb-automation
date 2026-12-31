@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { lsaClients } from "@/lib/db/schema";
+import { lsaClients, oauthCredentials } from "@/lib/db/schema";
 import {
   runReplyDryRun,
   emptyReplyCounts,
   type ReplyDryRunCounts,
 } from "@/lib/lsa-lead-reply";
+import { decryptString } from "@/lib/crypto";
+import { pullLocalServiceCriteria } from "@/lib/google-ads";
 import { daysAgoIsoEastern, todayIsoEastern } from "@/lib/date-utils";
 
 export const runtime = "nodejs";
@@ -51,6 +53,34 @@ export async function GET(req: Request) {
       columns: { name: true, slug: true, googleAdsCustomerId: true },
     });
     return NextResponse.json({ count: rows.length, clients: rows });
+  }
+
+  // ?criteria=<customer id> — the LSA services switched ON for that account
+  // RIGHT NOW (live from Google), so "enabled on the lead's date" can be
+  // checked against the current state. Read-only; no Gemini.
+  const criteriaFor = new URL(req.url).searchParams.get("criteria");
+  if (criteriaFor) {
+    const client = await db.query.lsaClients.findFirst({
+      where: eq(lsaClients.googleAdsCustomerId, criteriaFor),
+    });
+    if (!client?.googleAdsCustomerId || !client.googleAdsOauthTokenId) {
+      return NextResponse.json({ error: "no such linked LSA client" }, { status: 404 });
+    }
+    const cred = await db.query.oauthCredentials.findFirst({
+      where: eq(oauthCredentials.id, client.googleAdsOauthTokenId),
+    });
+    if (!cred) return NextResponse.json({ error: "oauth credential missing" }, { status: 404 });
+    const criteria = await pullLocalServiceCriteria(
+      decryptString(cred.refreshTokenEncrypted),
+      client.googleAdsCustomerId,
+      client.loginCustomerId ?? undefined,
+    );
+    return NextResponse.json({
+      client: client.name,
+      customerId: client.googleAdsCustomerId,
+      asOf: todayIsoEastern(),
+      enabled: criteria.filter((c) => c.status === "ENABLED" && !c.negative).map((c) => c.serviceId),
+    });
   }
 
   if (!process.env.GEMINI_API_KEY) {
